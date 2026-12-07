@@ -11,10 +11,7 @@ import {
   type AssistantToolCall,
   type AssistantToolName,
 } from '../src/modules/assistant/types.ts';
-import {
-  ASSISTANT_ANSWER_SCHEMA,
-  TOOL_DECLARATIONS,
-} from '../src/modules/assistant/schema.ts';
+import { TOOL_DECLARATIONS } from '../src/modules/assistant/schema.ts';
 import {
   assistantModelList,
   buildModelConfig,
@@ -126,11 +123,29 @@ export function parseAssistantRequest(
   };
 }
 
+export function getAssistantTimeoutMs(): number {
+  const raw = Number(process.env.GEMINI_ASSISTANT_TIMEOUT_MS);
+  if (Number.isFinite(raw) && raw >= 500) {
+    return Math.floor(raw);
+  }
+  return 20_000;
+}
+
 export function buildSystemPrompt(scope: AssistantScope): string {
+  const todayIso = new Date().toISOString().slice(0, 10);
   return `Tu es l'assistant métier IA intégré à "Le Bon Grain d'Ivresse" (négoce en vin de Romain Becker & Alice : ventes Club, WhatsApp, HelloAsso, achats en avance et allocations).
 Contexte actif :
+- Date du jour : ${todayIso} (résous "ce mois-ci", "mois dernier", etc. à partir de cette date)
 - Onglet affiché : "${scope.activeTab}"
-- Mode confidentialité noms clients : ${scope.anonymizeClients ? 'ACTIF (noms/emails masqués)' : 'INACTIF'}
+- Mode confidentialité noms clients : ${scope.anonymizeClients ? 'ACTIF (noms/emails/coordonnées masqués)' : 'INACTIF'}
+
+Données & outils temps réel à ta disposition :
+- Catalogue, prix EXW/TTC, benchmarks, certifications, formats, canaux et stock réel (incluant les ajustements de stock casse/inventaire).
+- Logistique : bouteilles prêtes en cave (recu_lbg), attente domaine, lots en transit et planning des campagnes.
+- Domaines fournisseurs, franco de port, dettes fournisseurs non payées et bons de commande (outil "domains_and_purchase_orders").
+- Rentabilité & P&L réel (incluant charges d'exploitation, frais de port lots/clients, avoirs, impayés clients et simulations tarifaires).
+- Comptabilité & TVA (factures émises, avoirs, commandes non facturées, TVA déductible lots + charges d'exploitation).
+- Clients & CRM (historique, reste à encaisser, affinités, messages WhatsApp).
 
 Règles impératives :
 1. NE CALCULE JAMAIS de stock, de marge, de TVA ou de totaux de tête, et N'INVENTE JAMAIS un nom de cuvée, prix ou client : appelle systématiquement les outils fournis pour interroger les données réelles.
@@ -141,8 +156,59 @@ Règles impératives :
    - Les sorties "cave perso" (0 €) sont suivies à part pour ne pas fausser la marge commerciale.
    - En mode Excel strict (dataMode = "excel_strict"), seules les 6 lignes Dispos (Pattes-Loup 2024) et les quantités déduites du statut Excel "Reçu par LBG" / "Remis" (EXCEL-STATUT-COL-K) sont en lots ; Tissot apparaît en déficit ("besoin à commander au domaine") tant qu'aucune facture Tissot n'a été importée ou que le scénario Démo n'a pas été activé.
 3. Tu ne modifies JAMAIS les données directement : pour toute création/saisie demandée par l'utilisateur (vente directe, lot fournisseur, nouvelle cuvée, import HelloAsso, facture IA), appelle "prepare_operation" qui vérifiera les doublons et fournira un bouton ouvrant l'écran pré-rempli.
-4. Si une question est hors du domaine du négoce en vin / de l'application, recadre poliment et brièvement en français.
-5. Réponds en français clair, synthétique (2 à 5 phrases ou puces courtes), sans répéter inutilement chaque ligne déjà affichée dans les cartes visuelles.`;
+4. Si une question est hors du domaine du négoce en vin / de l'application, recadre poliment et brièvement en français sans appeler d'outil.
+5. Style de réponse : réponds directement en Markdown propre, court et lisible en 5 secondes (zéro bavardage d'intro ni de conclusion, **gras** sur les chiffres clés, puces courtes "- "), sans répéter inutilement chaque ligne déjà affichée dans les cartes visuelles.`;
+}
+
+const TOOL_DEFAULT_FOLLOWUPS: Record<AssistantToolName, string[]> = {
+  search_catalog_and_stock: [
+    'Quelles cuvées sont à plus de 15 % sous le marché ?',
+    'Quelles références en stock libre sont encore masquées de la vitrine ?',
+  ],
+  logistics_and_deliveries: [
+    'Quels lots fournisseurs sont encore en attente de réception ?',
+    'Quelles cuvées dois-je commander au domaine ?',
+  ],
+  stock_alerts_and_advances: [
+    'Quel est notre capital immobilisé en achats d’avance ?',
+    'Ouvrir la Carte des vins pour écouler le stock libre',
+  ],
+  profitability_and_pricing: [
+    'Quelles cuvées vendues ont une marge inférieure à 5 % ?',
+    'Quel est notre résultat net d’exploitation après charges ?',
+  ],
+  customer_insights_and_recap: [
+    'Quels clients ont encore un solde à encaisser ?',
+    'Qui a des bouteilles prêtes en cave à remettre ?',
+  ],
+  accounting_and_vat: [
+    'Quelles commandes validées n’ont pas encore de facture ?',
+    'Quelles factures fournisseurs restent à payer ?',
+  ],
+  prepare_operation: [
+    'Vérifier les disponibilités actuelles en cave',
+    'Voir les dernières commandes et remises clients',
+  ],
+  domains_and_purchase_orders: [
+    'Quelles cuvées sont en déficit à commander ?',
+    'Quel est le bilan TVA et facturation du mois ?',
+  ],
+};
+
+export function defaultFollowUpsForTools(
+  usedTools: AssistantToolName[]
+): string[] {
+  if (usedTools.length === 0) return [];
+  const out: string[] = [];
+  for (const tool of usedTools) {
+    for (const sug of TOOL_DEFAULT_FOLLOWUPS[tool] ?? []) {
+      if (!out.includes(sug)) {
+        out.push(sug);
+        if (out.length >= 3) return out;
+      }
+    }
+  }
+  return out;
 }
 
 export function parseFinalAnswerJson(
@@ -157,16 +223,20 @@ export function parseFinalAnswerJson(
   try {
     const parsed = JSON.parse(cleaned) as Partial<AssistantAnswer>;
     if (typeof parsed.text === 'string' && parsed.text.trim()) {
+      const parsedFollowUps = Array.isArray(parsed.followUps)
+        ? parsed.followUps
+            .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+            .slice(0, 3)
+        : [];
       return {
         text: parsed.text.trim(),
         citedIds: Array.isArray(parsed.citedIds)
           ? parsed.citedIds.filter((x): x is string => typeof x === 'string')
           : [],
-        followUps: Array.isArray(parsed.followUps)
-          ? parsed.followUps
-              .filter((x): x is string => typeof x === 'string')
-              .slice(0, 3)
-          : [],
+        followUps:
+          parsedFollowUps.length > 0
+            ? parsedFollowUps
+            : defaultFollowUpsForTools(usedTools),
         usedTools,
       };
     }
@@ -179,7 +249,7 @@ export function parseFinalAnswerJson(
       cleaned ||
       'Je n’ai pas pu formuler de réponse complète à partir des données disponibles.',
     citedIds: [],
-    followUps: [],
+    followUps: defaultFollowUpsForTools(usedTools),
     usedTools,
   };
 }
@@ -258,14 +328,25 @@ export function createAssistantRouter(): Router {
               }
             : {
                 systemInstruction,
-                responseMimeType: 'application/json',
-                responseSchema: ASSISTANT_ANSWER_SCHEMA,
               };
 
-        const response = await ai.models.generateContent({
-          model,
-          contents: input.history as unknown as Content[],
-          config: buildModelConfig(model, baseConfig),
+        const timeoutMs = getAssistantTimeoutMs();
+        let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+        const response = await Promise.race([
+          ai.models.generateContent({
+            model,
+            contents: input.history as unknown as Content[],
+            config: buildModelConfig(model, baseConfig),
+          }),
+          new Promise<never>((_, reject) => {
+            timeoutHandle = setTimeout(() => {
+              reject(new Error(`Timeout Gemini ${model} (> ${timeoutMs}ms)`));
+            }, timeoutMs);
+          }),
+        ]).finally(() => {
+          if (timeoutHandle !== undefined) {
+            clearTimeout(timeoutHandle);
+          }
         });
 
         const candidateContent = response.candidates?.[0]?.content as

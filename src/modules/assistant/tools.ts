@@ -1,12 +1,20 @@
 import type {
   ActiveTab,
   AppSettings,
+  CustomerProfile,
+  CustomerType,
+  DomainSupplier,
+  FiscalDocument,
   LotStatus,
   LotType,
+  OperatingExpense,
   OrderLine,
   OrderStatus,
+  PurchaseOrderStatus,
   SalesCampaign,
+  StockAdjustment,
   SupplierLot,
+  SupplierPurchaseOrder,
   WineCatalogItem,
   WineColor,
 } from '../../types/wine';
@@ -15,9 +23,11 @@ import {
   computeCustomerSummaries,
   computeOrderLineEconomics,
   computeStockSummaries,
+  deriveInitialDomains,
   formatDateFR,
   formatEUR,
   formatPct,
+  getOrderLineUnpaidTTC,
   maskClientName,
   normalizeSearchText,
 } from '../../utils/wineMath';
@@ -39,6 +49,12 @@ export interface AssistantToolContext {
   campaigns: SalesCampaign[];
   settings: AppSettings;
   activeTab: ActiveTab;
+  adjustments?: StockAdjustment[];
+  customerProfiles?: CustomerProfile[];
+  domains?: DomainSupplier[];
+  purchaseOrders?: SupplierPurchaseOrder[];
+  expenses?: OperatingExpense[];
+  invoices?: FiscalDocument[];
 }
 
 export interface AssistantTool<
@@ -87,6 +103,16 @@ const PRIVACY_DISPLAY_NAME_KEYS = new Set([
 
 const PRIVACY_CUSTOMER_KEY_FIELDS = new Set(['key', 'clientKey']);
 
+const PRIVACY_CONTACT_KEYS = new Set([
+  'companyName',
+  'phone',
+  'billingAddress',
+  'shippingAddress',
+  'deliveryAddress',
+  'siret',
+  'vatNumber',
+]);
+
 function maskDisplayNameValue(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.includes('***')) return trimmed;
@@ -125,7 +151,10 @@ export function sanitizeForPrivacy<T>(
     if (PRIVACY_EMAIL_KEYS.has(k) || PRIVACY_CUSTOMER_KEY_FIELDS.has(k)) {
       continue;
     }
-    if (anonymizeClients && PRIVACY_RAW_NAME_KEYS.has(k)) {
+    if (
+      anonymizeClients &&
+      (PRIVACY_RAW_NAME_KEYS.has(k) || PRIVACY_CONTACT_KEYS.has(k))
+    ) {
       continue;
     }
     if (anonymizeClients && k === 'whatsappDraft') {
@@ -142,24 +171,57 @@ export function sanitizeForPrivacy<T>(
   return out as T;
 }
 
+function normalizeLoose(value: string): string {
+  return normalizeSearchText(value)
+    .replace(/['’\-_/.,;:()]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function splitOrAlternatives(raw: string): string[] {
+  const cleaned = raw.trim();
+  if (!cleaned) return [];
+  return cleaned
+    .split(/\s*(?:,|\/|\bou\b|\bet\b)\s*/i)
+    .map((part) => normalizeLoose(part))
+    .filter((part) => part.length > 0);
+}
+
+function matchesPeriodPrefix(isoDate: string, period: string): boolean {
+  if (period === 'all') return true;
+  return Boolean(isoDate && isoDate.startsWith(period));
+}
+
+function parsePeriodFilter(raw?: string): string {
+  const clean = (raw ?? '').trim();
+  if (/^\d{4}-\d{2}$/.test(clean) || /^\d{4}$/.test(clean)) {
+    return clean;
+  }
+  return 'all';
+}
+
 function resolveCatalogMatches(
   catalog: WineCatalogItem[],
   query: string
 ): WineCatalogItem[] {
-  const q = normalizeSearchText(query);
+  const q = normalizeLoose(query);
   if (!q) return [];
 
   const tokens = q.split(/\s+/).filter((t) => t.length > 1);
   const scored: Array<{ item: WineCatalogItem; score: number }> = [];
 
   for (const item of catalog) {
-    const hay = normalizeSearchText(
-      `${item.domaine} ${item.cuvee} ${item.reference} ${item.region} ${item.vente}`
+    const hay = normalizeLoose(
+      `${item.domaine} ${item.cuvee} ${item.millesime ?? ''} ${item.appellation ?? ''} ${item.reference} ${item.region} ${item.vente}`
     );
-    const normCuvee = normalizeSearchText(item.cuvee);
+    const normCuvee = normalizeLoose(item.cuvee);
     let score = 0;
 
-    if (item.id === query || normCuvee === q || normalizeSearchText(item.reference) === q) {
+    if (
+      item.id === query ||
+      normCuvee === q ||
+      normalizeLoose(item.reference) === q
+    ) {
       score = 1.0;
     } else if (hay.includes(q)) {
       score = 0.88;
@@ -187,6 +249,10 @@ interface SearchCatalogInput {
   vente?: string;
   stockState?: 'all' | 'dispo' | 'avance' | 'attente' | 'deficit';
   onlyPublic?: boolean;
+  onlyHiddenPublic?: boolean;
+  certification?: string;
+  format?: string;
+  canal?: string;
   minDiscountVsBenchPct?: number;
   limit?: number;
 }
@@ -195,13 +261,21 @@ const searchCatalogAndStockTool: AssistantTool<SearchCatalogInput> = {
   name: 'search_catalog_and_stock',
   async run(ctx, input) {
     const limit = clampLimit(input.limit, 12, 20);
-    const stockRows = computeStockSummaries(ctx.catalog, ctx.lots, ctx.orders);
+    const stockRows = computeStockSummaries(
+      ctx.catalog,
+      ctx.lots,
+      ctx.orders,
+      ctx.adjustments ?? []
+    );
 
-    const q = normalizeSearchText(String(input.query ?? ''));
-    const dom = normalizeSearchText(String(input.domaine ?? ''));
-    const reg = normalizeSearchText(String(input.region ?? ''));
-    const col = normalizeSearchText(String(input.color ?? ''));
-    const ven = normalizeSearchText(String(input.vente ?? ''));
+    const q = normalizeLoose(String(input.query ?? ''));
+    const domAlts = splitOrAlternatives(String(input.domaine ?? ''));
+    const regAlts = splitOrAlternatives(String(input.region ?? ''));
+    const col = normalizeLoose(String(input.color ?? ''));
+    const ven = normalizeLoose(String(input.vente ?? ''));
+    const cert = normalizeLoose(String(input.certification ?? ''));
+    const fmt = normalizeLoose(String(input.format ?? ''));
+    const can = normalizeLoose(String(input.canal ?? ''));
     const state = input.stockState ?? 'all';
     const minDisc =
       typeof input.minDiscountVsBenchPct === 'number'
@@ -216,13 +290,31 @@ const searchCatalogAndStockTool: AssistantTool<SearchCatalogInput> = {
       .filter(({ row, econ }) => {
         const c = row.catalog;
         if (input.onlyPublic && !c.dispoPublic) return false;
-        if (dom && !normalizeSearchText(c.domaine).includes(dom)) return false;
-        if (reg && !normalizeSearchText(c.region).includes(reg)) return false;
-        if (col && !normalizeSearchText(c.color).includes(col)) return false;
-        if (ven && !normalizeSearchText(c.vente).includes(ven)) return false;
+        if (input.onlyHiddenPublic && (c.dispoPublic || row.disponibleVente <= 0)) {
+          return false;
+        }
+        if (domAlts.length > 0) {
+          const domHay = normalizeLoose(`${c.domaine} ${c.fournisseur ?? ''}`);
+          if (!domAlts.some((d) => domHay.includes(d))) return false;
+        }
+        if (regAlts.length > 0) {
+          const regHay = normalizeLoose(
+            `${c.region} ${c.appellation ?? ''} ${c.cuvee}`
+          );
+          if (!regAlts.some((r) => regHay.includes(r))) return false;
+        }
+        if (col && !normalizeLoose(c.color).includes(col)) return false;
+        if (ven && !normalizeLoose(c.vente).includes(ven)) return false;
+        if (cert && !normalizeLoose(c.certification ?? '').includes(cert)) {
+          return false;
+        }
+        if (fmt && !normalizeLoose(c.format ?? '').includes(fmt)) return false;
+        if (can && !normalizeLoose(c.canal ?? 'Standard').includes(can)) {
+          return false;
+        }
         if (q) {
-          const hay = normalizeSearchText(
-            `${c.domaine} ${c.cuvee} ${c.region} ${c.vente} ${c.color}`
+          const hay = normalizeLoose(
+            `${c.domaine} ${c.cuvee} ${c.millesime ?? ''} ${c.appellation ?? ''} ${c.region} ${c.vente} ${c.color} ${c.format ?? ''} ${c.certification ?? ''} ${c.fournisseur ?? ''} ${c.reference} ${c.canal ?? ''} ${c.tastingNotes ?? ''}`
           );
           const tokens = q.split(/\s+/).filter((t) => t.length > 1);
           if (!hay.includes(q) && !tokens.every((t) => hay.includes(t))) {
@@ -278,6 +370,10 @@ const searchCatalogAndStockTool: AssistantTool<SearchCatalogInput> = {
       vente: row.catalog.vente,
       canal: row.catalog.canal ?? 'Standard',
       region: row.catalog.region,
+      appellation: row.catalog.appellation,
+      millesime: row.catalog.millesime,
+      format: row.catalog.format,
+      certification: row.catalog.certification,
       color: row.catalog.color,
       tarifAchatHT: Number(row.catalog.tarifAchatHT.toFixed(2)),
       prixLbgTTC: Number(row.catalog.prixLbgTTC.toFixed(2)),
@@ -399,7 +495,12 @@ const logisticsAndDeliveriesTool: AssistantTool<LogisticsInput> = {
     const cli = normalizeSearchText(String(input.clientQuery ?? ''));
     const catalogMap = new Map(ctx.catalog.map((c) => [c.id, c]));
 
-    const customers = computeCustomerSummaries(ctx.orders, catalogMap, ctx.settings);
+    const customers = computeCustomerSummaries(
+      ctx.orders,
+      catalogMap,
+      ctx.settings,
+      ctx.customerProfiles ?? []
+    );
     const readyCustomersAll = customers.filter((c) => {
       if (c.bouteillesPretesLBG <= 0) return false;
       if (cli) {
@@ -493,6 +594,14 @@ const logisticsAndDeliveriesTool: AssistantTool<LogisticsInput> = {
       ventes: Array.from(
         new Set(c.orders.filter((o) => o.statut === 'recu_lbg').map((o) => o.vente))
       ),
+      readyItems: c.orders
+        .filter((o) => o.statut === 'recu_lbg')
+        .map((o) => ({
+          cuvee: o.produitLabel,
+          qte: Math.max(0, o.qte - (o.qteRemise ?? 0)),
+          vente: o.vente,
+        }))
+        .filter((item) => item.qte > 0),
     }));
 
     return {
@@ -510,12 +619,13 @@ const logisticsAndDeliveriesTool: AssistantTool<LogisticsInput> = {
       campaigns,
     };
   },
-  toCards(output) {
+  toCards(output, ctx) {
     const totals = (output.totals as Record<string, number>) ?? {};
     const readyCustomers = (output.readyCustomers as Array<Record<string, unknown>>) ?? [];
     const pendingLots = (output.pendingLots as Array<Record<string, unknown>>) ?? [];
     const campaigns = (output.campaigns as SalesCampaign[]) ?? [];
     const focus = String(output.focus ?? 'all');
+    const anon = ctx.settings.anonymizeClients;
 
     const cards: ResultCard[] = [];
 
@@ -539,8 +649,8 @@ const logisticsAndDeliveriesTool: AssistantTool<LogisticsInput> = {
             tone: (totals.awaitingTotalBottles ?? 0) > 0 ? 'warn' : 'neutral',
           },
         ],
-        items: readyCustomers.slice(0, 8).map((c) => ({
-          id: String(c.key),
+        items: readyCustomers.slice(0, 8).map((c, idx) => ({
+          id: anon ? `masked_ready_${idx}` : String(c.key),
           title: String(c.displayName),
           subtitle: `Ventes : ${(c.ventes as string[]).join(', ') || '—'}${Number(c.bouteillesAttenteDomaine) > 0 ? ` · +${c.bouteillesAttenteDomaine} btl en attente` : ''}`,
           badge: `${c.bouteillesPretesLBG} prête(s)`,
@@ -548,7 +658,7 @@ const logisticsAndDeliveriesTool: AssistantTool<LogisticsInput> = {
           action: {
             type: 'navigate',
             tab: 'clients',
-            clientKey: String(c.key),
+            ...(anon ? {} : { clientKey: String(c.key) }),
           },
         })),
         actionLabel: 'Voir Rapports clients',
@@ -575,6 +685,38 @@ const logisticsAndDeliveriesTool: AssistantTool<LogisticsInput> = {
         })),
         actionLabel: 'Ouvrir Lots & Réceptions',
         action: { type: 'navigate', tab: 'stock', filter: 'attente' },
+      });
+    }
+
+    const awaitingByVente =
+      (output.awaitingByVente as Array<{
+        vente: string;
+        bottles: number;
+        lines: number;
+      }>) ?? [];
+    if (
+      (focus === 'all' || focus === 'awaiting_domain') &&
+      awaitingByVente.length > 0 &&
+      pendingLots.length === 0
+    ) {
+      cards.push({
+        id: 'card_awaiting_domain',
+        title: `Commandes en attente domaine (${totals.awaitingTotalBottles ?? 0} btl)`,
+        tone: 'warn',
+        items: awaitingByVente.slice(0, 8).map((a) => ({
+          id: a.vente,
+          title: a.vente,
+          subtitle: `${a.lines} ligne(s) client en attente de livraison`,
+          badge: `${a.bottles} btl`,
+          badgeTone: 'warn',
+          action: {
+            type: 'navigate',
+            tab: 'orders',
+            vente: a.vente,
+          },
+        })),
+        actionLabel: 'Voir les commandes en attente',
+        action: { type: 'navigate', tab: 'orders' },
       });
     }
 
@@ -615,7 +757,12 @@ const stockAlertsAndAdvancesTool: AssistantTool<StockAlertsInput> = {
   async run(ctx, input) {
     const limit = clampLimit(input.limit, 12, 20);
     const kind = input.kind ?? 'all';
-    const stockRows = computeStockSummaries(ctx.catalog, ctx.lots, ctx.orders);
+    const stockRows = computeStockSummaries(
+      ctx.catalog,
+      ctx.lots,
+      ctx.orders,
+      ctx.adjustments ?? []
+    );
 
     const deficitsAll = stockRows
       .filter((r) => r.disponibleVente < 0)
@@ -637,6 +784,10 @@ const stockAlertsAndAdvancesTool: AssistantTool<StockAlertsInput> = {
       (s, r) => s + Math.abs(r.disponibleVente),
       0
     );
+    const totalAjustementsNet = stockRows.reduce(
+      (s, r) => s + r.ajustementsNet,
+      0
+    );
 
     const isDemoMode = ctx.lots.some((l) => l.origin === 'demo');
 
@@ -649,6 +800,7 @@ const stockAlertsAndAdvancesTool: AssistantTool<StockAlertsInput> = {
         advanceCuveesCount: advanceAll.length,
         totalAdvanceBottles,
         totalCapitalAdvanceHT: Number(totalCapitalAdvanceHT.toFixed(2)),
+        ...(totalAjustementsNet !== 0 ? { totalAjustementsNet } : {}),
       },
       deficits: deficitsAll.slice(0, limit).map((r) => ({
         catalogId: r.catalog.id,
@@ -757,6 +909,8 @@ interface ProfitabilityInput {
   groupBy?: 'campaign' | 'domaine' | 'cuvee';
   vente?: string;
   domaine?: string;
+  periodMonth?: string;
+  onlySold?: boolean;
   lowMarginThresholdPct?: number;
   simulateQuery?: string;
   simulatePriceTTC?: number;
@@ -769,8 +923,9 @@ const profitabilityAndPricingTool: AssistantTool<ProfitabilityInput> = {
   async run(ctx, input) {
     const limit = clampLimit(input.limit, 12, 20);
     const groupBy = input.groupBy ?? 'campaign';
-    const ven = normalizeSearchText(String(input.vente ?? ''));
-    const dom = normalizeSearchText(String(input.domaine ?? ''));
+    const ven = normalizeLoose(String(input.vente ?? ''));
+    const dom = normalizeLoose(String(input.domaine ?? ''));
+    const periodMonth = parsePeriodFilter(input.periodMonth);
     const threshold =
       typeof input.lowMarginThresholdPct === 'number'
         ? input.lowMarginThresholdPct
@@ -780,12 +935,14 @@ const profitabilityAndPricingTool: AssistantTool<ProfitabilityInput> = {
 
     let caTTC = 0;
     let caHT = 0;
+    let shippingClientHT = 0;
     let coutVinHT = 0;
     let fraisLogistique = 0;
     let margeNette = 0;
     let totalBottles = 0;
     let persoBottles = 0;
     let persoCostHT = 0;
+    const soldCatalogIds = new Set<string>();
 
     const groups = new Map<
       string,
@@ -800,9 +957,10 @@ const profitabilityAndPricingTool: AssistantTool<ProfitabilityInput> = {
 
     for (const o of ctx.orders) {
       if (o.statut === 'annule') continue;
+      if (!matchesPeriodPrefix(o.date, periodMonth)) continue;
       const cat = catalogMap.get(o.catalogId);
-      if (ven && !normalizeSearchText(o.vente).includes(ven)) continue;
-      if (dom && !normalizeSearchText(cat?.domaine ?? '').includes(dom)) continue;
+      if (ven && !normalizeLoose(o.vente).includes(ven)) continue;
+      if (dom && !normalizeLoose(cat?.domaine ?? '').includes(dom)) continue;
 
       const lineEcon = computeOrderLineEconomics(o, cat, ctx.settings);
       if (lineEcon.isPerso) {
@@ -811,9 +969,16 @@ const profitabilityAndPricingTool: AssistantTool<ProfitabilityInput> = {
         continue;
       }
 
+      soldCatalogIds.add(o.catalogId);
+      const tvaRate =
+        o.tvaRatePct !== undefined ? o.tvaRatePct / 100 : ctx.settings.tvaRate;
+      const shipClientTTC = o.shippingFeeClientTTC ?? 0;
+      const shipClientHT = shipClientTTC / (1 + tvaRate);
+
       totalBottles += o.qte;
-      caTTC += lineEcon.caTTC;
+      caTTC += lineEcon.caTTC + shipClientTTC;
       caHT += lineEcon.caHT;
+      shippingClientHT += shipClientHT;
       coutVinHT += lineEcon.coutVinHT;
       fraisLogistique += lineEcon.fraisLogistiqueHT;
       margeNette += lineEcon.margeEuroTotal;
@@ -844,6 +1009,60 @@ const profitabilityAndPricingTool: AssistantTool<ProfitabilityInput> = {
     const totalCostHT = coutVinHT + fraisLogistique;
     const margePct = totalCostHT > 0 ? (margeNette / totalCostHT) * 100 : 0;
 
+    const filteredExpenses = (ctx.expenses ?? []).filter((e) =>
+      matchesPeriodPrefix(e.date, periodMonth)
+    );
+    const filteredLots = ctx.lots.filter((l) => {
+      if (!matchesPeriodPrefix(l.dateAchat, periodMonth)) return false;
+      if (dom) {
+        const cat = catalogMap.get(l.catalogId);
+        if (!normalizeLoose(cat?.domaine ?? '').includes(dom)) return false;
+      }
+      return true;
+    });
+    const filteredAdjustments = (ctx.adjustments ?? []).filter((a) =>
+      matchesPeriodPrefix(a.date, periodMonth)
+    );
+    const filteredCreditNotes = (ctx.invoices ?? []).filter(
+      (i) => i.docType === 'avoir' && matchesPeriodPrefix(i.date, periodMonth)
+    );
+
+    const totalExpensesHT = filteredExpenses.reduce(
+      (s, e) => s + e.amountHT,
+      0
+    );
+    const actualLotShippingHT = filteredLots.reduce(
+      (s, l) => s + (l.shippingHT ?? 0),
+      0
+    );
+    const coutCasseAjustementHT = filteredAdjustments.reduce(
+      (s, a) => s + (a.qtyDelta < 0 ? Math.abs(a.qtyDelta) * a.unitCostHT : 0),
+      0
+    );
+    const totalAvoirsHT = filteredCreditNotes.reduce(
+      (s, av) => s + Math.abs(av.totalHT),
+      0
+    );
+
+    const margeBruteVinsHT = caHT + shippingClientHT - coutVinHT;
+    const resultatNetExploitationHT =
+      margeBruteVinsHT -
+      actualLotShippingHT -
+      totalExpensesHT -
+      persoCostHT -
+      coutCasseAjustementHT;
+
+    const resteAEncaisserTTC = ctx.orders.reduce(
+      (s, o) => s + getOrderLineUnpaidTTC(o),
+      0
+    );
+    const dettesDomainesHT = ctx.lots
+      .filter((l) => l.paymentStatus === 'non_paye')
+      .reduce(
+        (s, l) => s + l.coutUnitaireHT * l.qteCommandee + (l.shippingHT ?? 0),
+        0
+      );
+
     const rankedGroups = Array.from(groups.values())
       .map((g) => ({
         ...g,
@@ -859,8 +1078,9 @@ const profitabilityAndPricingTool: AssistantTool<ProfitabilityInput> = {
 
     const lowMarginCuvees = ctx.catalog
       .filter((c) => {
-        if (ven && !normalizeSearchText(c.vente).includes(ven)) return false;
-        if (dom && !normalizeSearchText(c.domaine).includes(dom)) return false;
+        if (input.onlySold && !soldCatalogIds.has(c.id)) return false;
+        if (ven && !normalizeLoose(c.vente).includes(ven)) return false;
+        if (dom && !normalizeLoose(c.domaine).includes(dom)) return false;
         return c.prixLbgTTC > 0;
       })
       .map((c) => ({
@@ -936,14 +1156,24 @@ const profitabilityAndPricingTool: AssistantTool<ProfitabilityInput> = {
 
     return {
       groupBy,
+      periodMonth,
       summary: {
         totalBottles,
         caTTC: Number(caTTC.toFixed(2)),
         caHT: Number(caHT.toFixed(2)),
+        shippingClientHT: Number(shippingClientHT.toFixed(2)),
         coutVinHT: Number(coutVinHT.toFixed(2)),
         fraisLogistique: Number(fraisLogistique.toFixed(2)),
         margeNette: Number(margeNette.toFixed(2)),
         margePct: Number(margePct.toFixed(1)),
+        margeBruteVinsHT: Number(margeBruteVinsHT.toFixed(2)),
+        actualLotShippingHT: Number(actualLotShippingHT.toFixed(2)),
+        totalExpensesHT: Number(totalExpensesHT.toFixed(2)),
+        coutCasseAjustementHT: Number(coutCasseAjustementHT.toFixed(2)),
+        totalAvoirsHT: Number(totalAvoirsHT.toFixed(2)),
+        resultatNetExploitationHT: Number(resultatNetExploitationHT.toFixed(2)),
+        resteAEncaisserTTC: Number(resteAEncaisserTTC.toFixed(2)),
+        dettesDomainesHT: Number(dettesDomainesHT.toFixed(2)),
         persoBottles,
         persoCostHT: Number(persoCostHT.toFixed(2)),
       },
@@ -1064,6 +1294,8 @@ interface CustomerInsightsInput {
   clientQuery?: string;
   affinityQuery?: string;
   onlyReadyForPickup?: boolean;
+  onlyUnpaid?: boolean;
+  customerType?: CustomerType;
   includeWhatsAppDraft?: boolean;
   limit?: number;
 }
@@ -1073,28 +1305,39 @@ const customerInsightsAndRecapTool: AssistantTool<CustomerInsightsInput> = {
   async run(ctx, input) {
     const limit = clampLimit(input.limit, 10, 20);
     const catalogMap = new Map(ctx.catalog.map((c) => [c.id, c]));
-    const customers = computeCustomerSummaries(ctx.orders, catalogMap, ctx.settings);
+    const customers = computeCustomerSummaries(
+      ctx.orders,
+      catalogMap,
+      ctx.settings,
+      ctx.customerProfiles ?? []
+    );
 
-    const cli = normalizeSearchText(String(input.clientQuery ?? ''));
-    const aff = normalizeSearchText(String(input.affinityQuery ?? ''));
+    const cli = normalizeLoose(String(input.clientQuery ?? ''));
+    const affAlts = splitOrAlternatives(String(input.affinityQuery ?? ''));
 
     const filtered = customers.filter((c) => {
       if (input.onlyReadyForPickup && c.bouteillesPretesLBG <= 0) return false;
+      if (input.onlyUnpaid && c.resteAEncaisserTTC <= 0) return false;
+      if (input.customerType && c.customerType !== input.customerType) {
+        return false;
+      }
       if (cli) {
-        const hay = normalizeSearchText(`${c.prenom} ${c.nom} ${c.email}`);
+        const hay = normalizeLoose(
+          `${c.prenom} ${c.nom} ${c.companyName ?? ''} ${c.email}`
+        );
         const tokens = cli.split(/\s+/).filter((t) => t.length > 1);
         if (!hay.includes(cli) && !tokens.every((t) => hay.includes(t))) {
           return false;
         }
       }
-      if (aff) {
+      if (affAlts.length > 0) {
         const hasAffinity = c.orders.some((o) => {
           if (o.statut === 'annule') return false;
           const cat = catalogMap.get(o.catalogId);
-          const hay = normalizeSearchText(
-            `${cat?.domaine ?? ''} ${cat?.region ?? ''} ${cat?.color ?? ''} ${o.produitLabel} ${o.vente}`
+          const hay = normalizeLoose(
+            `${cat?.domaine ?? ''} ${cat?.region ?? ''} ${cat?.appellation ?? ''} ${cat?.color ?? ''} ${o.produitLabel} ${o.vente}`
           );
-          return hay.includes(aff);
+          return affAlts.some((a) => hay.includes(a));
         });
         if (!hasAffinity) return false;
       }
@@ -1142,15 +1385,20 @@ const customerInsightsAndRecapTool: AssistantTool<CustomerInsightsInput> = {
 
     const mapped = filtered.slice(0, limit).map((c, idx) => ({
       key: c.key,
+      customerType: c.customerType,
       displayName: maskClientName(
         c.prenom,
         c.nom,
         ctx.settings.anonymizeClients,
         idx
       ),
+      ...(!ctx.settings.anonymizeClients && c.companyName
+        ? { companyName: c.companyName }
+        : {}),
       totalCommandes: c.totalCommandes,
       totalBouteilles: c.totalBouteilles,
       caTotalTTC: Number(c.caTotalTTC.toFixed(2)),
+      resteAEncaisserTTC: Number(c.resteAEncaisserTTC.toFixed(2)),
       margeTotaleEuro: Number(c.margeTotaleEuro.toFixed(2)),
       margeMoyennePct: Number(c.margeMoyennePct.toFixed(1)),
       panierMoyenTTC: Number(c.panierMoyenTTC.toFixed(2)),
@@ -1160,45 +1408,56 @@ const customerInsightsAndRecapTool: AssistantTool<CustomerInsightsInput> = {
       domainesFavoris: c.domainesFavoris,
     }));
 
+    const totalUnpaidTTC = filtered.reduce(
+      (s, c) => s + c.resteAEncaisserTTC,
+      0
+    );
+
     return {
       totalClients: filtered.length,
+      totalUnpaidTTC: Number(totalUnpaidTTC.toFixed(2)),
       anonymized: ctx.settings.anonymizeClients,
       customers: mapped,
       whatsappDraft,
     };
   },
-  toCards(output) {
+  toCards(output, ctx) {
     const customers = (output.customers as Array<Record<string, unknown>>) ?? [];
     const draft = output.whatsappDraft as {
       clientDisplayName: string;
       text: string;
     } | null;
+    const anon = ctx.settings.anonymizeClients;
 
     const cards: ResultCard[] = [
       {
         id: 'card_customers',
         title: `Clients (${Number(output.totalClients ?? customers.length)})`,
-        items: customers.slice(0, 8).map((c) => ({
-          id: String(c.key),
+        items: customers.slice(0, 8).map((c, idx) => ({
+          id: anon ? `masked_cust_${idx}` : String(c.key),
           title: String(c.displayName),
-          subtitle: `${c.totalBouteilles} btl · Marge ${formatEUR(Number(c.margeTotaleEuro ?? 0), true)} · Favoris : ${(c.domainesFavoris as string[]).join(', ') || '—'}`,
+          subtitle: `${c.totalBouteilles} btl · Marge ${formatEUR(Number(c.margeTotaleEuro ?? 0), true)}${Number(c.resteAEncaisserTTC ?? 0) > 0 ? ` · Dû ${formatEUR(Number(c.resteAEncaisserTTC))}` : ''} · Favoris : ${(c.domainesFavoris as string[]).join(', ') || '—'}`,
           badge:
-            Number(c.bouteillesPretesLBG) > 0
-              ? `${c.bouteillesPretesLBG} prête(s)`
-              : Number(c.bouteillesAttenteDomaine) > 0
-                ? `${c.bouteillesAttenteDomaine} att.`
-                : 'À jour',
+            Number(c.resteAEncaisserTTC) > 0
+              ? `Dû ${formatEUR(Number(c.resteAEncaisserTTC))}`
+              : Number(c.bouteillesPretesLBG) > 0
+                ? `${c.bouteillesPretesLBG} prête(s)`
+                : Number(c.bouteillesAttenteDomaine) > 0
+                  ? `${c.bouteillesAttenteDomaine} att.`
+                  : 'À jour',
           badgeTone:
-            Number(c.bouteillesPretesLBG) > 0
-              ? 'ok'
-              : Number(c.bouteillesAttenteDomaine) > 0
-                ? 'warn'
-                : 'neutral',
+            Number(c.resteAEncaisserTTC) > 0
+              ? 'warn'
+              : Number(c.bouteillesPretesLBG) > 0
+                ? 'ok'
+                : Number(c.bouteillesAttenteDomaine) > 0
+                  ? 'warn'
+                  : 'neutral',
           rightValue: formatEUR(Number(c.caTotalTTC ?? 0)),
           action: {
             type: 'navigate',
             tab: 'clients',
-            clientKey: String(c.key),
+            ...(anon ? {} : { clientKey: String(c.key) }),
           },
         })),
         actionLabel: 'Ouvrir Rapports clients',
@@ -1237,25 +1496,50 @@ const accountingAndVatTool: AssistantTool<AccountingInput> = {
   name: 'accounting_and_vat',
   async run(ctx, input) {
     const limit = clampLimit(input.limit, 12, 20);
-    const periodMonth =
-      input.periodMonth && /^\d{4}-\d{2}$/.test(input.periodMonth.trim())
-        ? input.periodMonth.trim()
-        : 'all';
+    const periodMonth = parsePeriodFilter(input.periodMonth);
+
+    const allInvoicesDocs = ctx.invoices ?? [];
+    const allInvoiceIds = new Set(allInvoicesDocs.map((d) => d.id));
+    const filteredInvoices = allInvoicesDocs.filter((doc) =>
+      matchesPeriodPrefix(doc.date, periodMonth)
+    );
 
     const validOrders = ctx.orders.filter(
       (o) =>
         o.statut !== 'annule' &&
         o.source !== 'perso' &&
         o.prixUnitaireTTC > 0 &&
-        (periodMonth === 'all' || o.date.startsWith(periodMonth))
+        matchesPeriodPrefix(o.date, periodMonth)
     );
-    const lots = ctx.lots.filter(
-      (l) => periodMonth === 'all' || l.dateAchat.startsWith(periodMonth)
+    const lots = ctx.lots.filter((l) =>
+      matchesPeriodPrefix(l.dateAchat, periodMonth)
+    );
+    const filteredExpenses = (ctx.expenses ?? []).filter((e) =>
+      matchesPeriodPrefix(e.date, periodMonth)
     );
 
     let ventesTTC = 0;
     let ventesHT = 0;
-    let tvaCollectee = 0;
+    let tvaCollecteeFacturee = 0;
+    let tvaCollecteeNonFacturee = 0;
+    let creditNotesCount = 0;
+    let unpaidInvoicesCount = 0;
+    let unpaidInvoicesTTC = 0;
+
+    for (const doc of filteredInvoices) {
+      ventesTTC += doc.totalTTC;
+      ventesHT += doc.totalHT;
+      tvaCollecteeFacturee += doc.totalTVA;
+      if (doc.docType === 'avoir') {
+        creditNotesCount += 1;
+      } else if (
+        doc.paymentStatus !== 'paye' &&
+        doc.paymentStatus !== 'rembourse'
+      ) {
+        unpaidInvoicesCount += 1;
+        unpaidInvoicesTTC += doc.totalTTC;
+      }
+    }
 
     const invoiceGroups = new Map<
       string,
@@ -1271,22 +1555,29 @@ const accountingAndVatTool: AssistantTool<AccountingInput> = {
 
     for (const o of validOrders) {
       const rate = (o.tvaRatePct ?? ctx.settings.tvaRate * 100) / 100;
-      const lineTTC = o.prixUnitaireTTC * o.qte;
+      const lineTTC =
+        o.prixUnitaireTTC * o.qte + (o.shippingFeeClientTTC ?? 0);
       const lineHT = lineTTC / (1 + rate);
-      ventesTTC += lineTTC;
-      ventesHT += lineHT;
-      tvaCollectee += lineTTC - lineHT;
+
+      const alreadyInInvoices = Boolean(
+        o.invoiceId && allInvoiceIds.has(o.invoiceId)
+      );
+      if (!alreadyInInvoices) {
+        ventesTTC += lineTTC;
+        ventesHT += lineHT;
+        tvaCollecteeNonFacturee += lineTTC - lineHT;
+      }
 
       const cur = invoiceGroups.get(o.refCommande);
       if (cur) {
         cur.totalTTC += lineTTC;
-        if (!cur.invoiceNumber && o.invoiceNumber) {
-          cur.invoiceNumber = o.invoiceNumber;
+        if (!cur.invoiceNumber && (o.invoiceNumber || o.invoiceId)) {
+          cur.invoiceNumber = o.invoiceNumber || o.invoiceId || null;
         }
       } else {
         invoiceGroups.set(o.refCommande, {
           refCommande: o.refCommande,
-          invoiceNumber: o.invoiceNumber || null,
+          invoiceNumber: o.invoiceNumber || o.invoiceId || null,
           date: o.date,
           vente: o.vente,
           clientDisplayName: maskClientName(
@@ -1299,19 +1590,31 @@ const accountingAndVatTool: AssistantTool<AccountingInput> = {
       }
     }
 
-    let achatsHT = 0;
-    let tvaDeductible = 0;
+    const tvaCollectee = tvaCollecteeFacturee + tvaCollecteeNonFacturee;
+
+    let lotsHT = 0;
+    let tvaDeductibleLots = 0;
     for (const l of lots) {
       const rate = (l.tvaRatePct ?? ctx.settings.tvaRate * 100) / 100;
       const baseHT = l.coutUnitaireHT * l.qteCommandee + (l.shippingHT ?? 0);
-      achatsHT += baseHT;
-      tvaDeductible += baseHT * rate;
+      lotsHT += baseHT;
+      tvaDeductibleLots += baseHT * rate;
     }
 
-    const allInvoices = Array.from(invoiceGroups.values()).sort((a, b) =>
+    let chargesHT = 0;
+    let tvaDeductibleCharges = 0;
+    for (const e of filteredExpenses) {
+      chargesHT += e.amountHT;
+      tvaDeductibleCharges += e.amountHT * (e.tvaRatePct / 100);
+    }
+
+    const achatsHT = lotsHT + chargesHT;
+    const tvaDeductible = tvaDeductibleLots + tvaDeductibleCharges;
+
+    const allOrderGroups = Array.from(invoiceGroups.values()).sort((a, b) =>
       b.date.localeCompare(a.date)
     );
-    const uninvoiced = allInvoices.filter((i) => !i.invoiceNumber);
+    const uninvoiced = allOrderGroups.filter((i) => !i.invoiceNumber);
 
     return {
       periodMonth,
@@ -1319,14 +1622,22 @@ const accountingAndVatTool: AssistantTool<AccountingInput> = {
         ventesTTC: Number(ventesTTC.toFixed(2)),
         ventesHT: Number(ventesHT.toFixed(2)),
         tvaCollectee: Number(tvaCollectee.toFixed(2)),
+        tvaCollecteeFacturee: Number(tvaCollecteeFacturee.toFixed(2)),
+        tvaCollecteeNonFacturee: Number(tvaCollecteeNonFacturee.toFixed(2)),
         achatsHT: Number(achatsHT.toFixed(2)),
+        tvaDeductibleLots: Number(tvaDeductibleLots.toFixed(2)),
+        tvaDeductibleCharges: Number(tvaDeductibleCharges.toFixed(2)),
         tvaDeductible: Number(tvaDeductible.toFixed(2)),
         tvaNette: Number((tvaCollectee - tvaDeductible).toFixed(2)),
       },
       counts: {
-        totalBillableOrders: allInvoices.length,
-        invoicedCount: allInvoices.length - uninvoiced.length,
+        totalBillableOrders: allOrderGroups.length,
+        invoicedCount: allOrderGroups.length - uninvoiced.length,
         uninvoicedCount: uninvoiced.length,
+        issuedInvoicesCount: filteredInvoices.filter((d) => d.docType === 'facture').length,
+        creditNotesCount,
+        unpaidInvoicesCount,
+        unpaidInvoicesTTC: Number(unpaidInvoicesTTC.toFixed(2)),
       },
       uninvoicedOrders: uninvoiced.slice(0, limit).map((i) => ({
         ...i,
@@ -1458,7 +1769,12 @@ const prepareOperationTool: AssistantTool<PrepareOperationInput> = {
       ? resolveCatalogMatches(ctx.catalog, searchNeedle)
       : [];
     const matchedWine = matchedItems[0] ?? null;
-    const stockRows = computeStockSummaries(ctx.catalog, ctx.lots, ctx.orders);
+    const stockRows = computeStockSummaries(
+      ctx.catalog,
+      ctx.lots,
+      ctx.orders,
+      ctx.adjustments ?? []
+    );
     const matchedStock = matchedWine
       ? stockRows.find((r) => r.catalog.id === matchedWine.id) ?? null
       : null;
@@ -1536,7 +1852,12 @@ const prepareOperationTool: AssistantTool<PrepareOperationInput> = {
     const isPerso = op === 'perso_tasting';
     const qty = Math.max(1, Number(input.quantity ?? 1));
     const catalogMap = new Map(ctx.catalog.map((c) => [c.id, c]));
-    const customers = computeCustomerSummaries(ctx.orders, catalogMap, ctx.settings);
+    const customers = computeCustomerSummaries(
+      ctx.orders,
+      catalogMap,
+      ctx.settings,
+      ctx.customerProfiles ?? []
+    );
 
     let matchedCustomer: (typeof customers)[number] | null = null;
     let prenomClient = '';
@@ -1766,6 +2087,222 @@ const prepareOperationTool: AssistantTool<PrepareOperationInput> = {
   },
 };
 
+// ---------------------------------------------------------------------------
+// 8. domains_and_purchase_orders
+// ---------------------------------------------------------------------------
+interface DomainsAndPoInput {
+  domaineQuery?: string;
+  onlyUnpaidLots?: boolean;
+  poStatus?: 'all' | PurchaseOrderStatus;
+  limit?: number;
+}
+
+const domainsAndPurchaseOrdersTool: AssistantTool<DomainsAndPoInput> = {
+  name: 'domains_and_purchase_orders',
+  async run(ctx, input) {
+    const limit = clampLimit(input.limit, 12, 20);
+    const domQuery = normalizeLoose(String(input.domaineQuery ?? ''));
+    const poStatus = input.poStatus ?? 'all';
+    const domainList =
+      ctx.domains && ctx.domains.length > 0
+        ? ctx.domains
+        : deriveInitialDomains(ctx.catalog);
+    const stockRows = computeStockSummaries(
+      ctx.catalog,
+      ctx.lots,
+      ctx.orders,
+      ctx.adjustments ?? []
+    );
+    const catalogMap = new Map(ctx.catalog.map((c) => [c.id, c]));
+
+    const unpaidByDomain = new Map<string, { lotsCount: number; amountHT: number }>();
+    let totalUnpaidLotsCount = 0;
+    let totalDettesDomainesHT = 0;
+
+    for (const lot of ctx.lots) {
+      if (lot.paymentStatus !== 'non_paye') continue;
+      const cat = catalogMap.get(lot.catalogId);
+      const domName = cat?.domaine?.trim() || 'Autre domaine';
+      const domKey = normalizeLoose(domName);
+      const amountHT =
+        lot.coutUnitaireHT * lot.qteCommandee + (lot.shippingHT ?? 0);
+      totalUnpaidLotsCount += 1;
+      totalDettesDomainesHT += amountHT;
+
+      const cur = unpaidByDomain.get(domKey) ?? { lotsCount: 0, amountHT: 0 };
+      cur.lotsCount += 1;
+      cur.amountHT += amountHT;
+      unpaidByDomain.set(domKey, cur);
+    }
+
+    const statsByDomain = new Map<
+      string,
+      { cuveesCount: number; deficitBottles: number; dispoBottles: number }
+    >();
+    for (const row of stockRows) {
+      const domKey = normalizeLoose(row.catalog.domaine);
+      const cur = statsByDomain.get(domKey) ?? {
+        cuveesCount: 0,
+        deficitBottles: 0,
+        dispoBottles: 0,
+      };
+      cur.cuveesCount += 1;
+      if (row.disponibleVente < 0) {
+        cur.deficitBottles += Math.abs(row.disponibleVente);
+      } else {
+        cur.dispoBottles += row.disponibleVente;
+      }
+      statsByDomain.set(domKey, cur);
+    }
+
+    const filteredDomains = domainList
+      .filter((d) => {
+        if (domQuery) {
+          const hay = normalizeLoose(`${d.nom} ${d.region} ${d.contactName ?? ''}`);
+          if (!hay.includes(domQuery)) return false;
+        }
+        if (input.onlyUnpaidLots) {
+          const unpaid = unpaidByDomain.get(normalizeLoose(d.nom));
+          if (!unpaid || unpaid.amountHT <= 0) return false;
+        }
+        return true;
+      })
+      .map((d) => {
+        const key = normalizeLoose(d.nom);
+        const unpaid = unpaidByDomain.get(key);
+        const stats = statsByDomain.get(key);
+        return {
+          id: d.id,
+          nom: d.nom,
+          region: d.region,
+          contactName: d.contactName ?? '',
+          francoPortHT: d.francoPortHT ?? null,
+          delaiPaiement: d.delaiPaiement ?? '',
+          cuveesCount: stats?.cuveesCount ?? 0,
+          dispoBottles: stats?.dispoBottles ?? 0,
+          deficitBottles: stats?.deficitBottles ?? 0,
+          unpaidLotsCount: unpaid?.lotsCount ?? 0,
+          unpaidLotsHT: Number((unpaid?.amountHT ?? 0).toFixed(2)),
+        };
+      })
+      .sort(
+        (a, b) =>
+          b.unpaidLotsHT - a.unpaidLotsHT ||
+          b.deficitBottles - a.deficitBottles ||
+          a.nom.localeCompare(b.nom, 'fr')
+      );
+
+    const allPos = ctx.purchaseOrders ?? [];
+    const filteredPos = allPos
+      .filter((po) => {
+        if (poStatus !== 'all' && po.statut !== poStatus) return false;
+        if (domQuery) {
+          const hay = normalizeLoose(`${po.domaineName} ${po.poNumber}`);
+          if (!hay.includes(domQuery)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => b.date.localeCompare(a.date));
+
+    const openPos = allPos.filter((po) => po.statut !== 'recu');
+    const openPurchaseOrdersHT = openPos.reduce((s, p) => s + p.totalHT, 0);
+
+    return {
+      totals: {
+        domainsCount: filteredDomains.length,
+        unpaidLotsCount: totalUnpaidLotsCount,
+        dettesDomainesHT: Number(totalDettesDomainesHT.toFixed(2)),
+        openPurchaseOrdersCount: openPos.length,
+        openPurchaseOrdersHT: Number(openPurchaseOrdersHT.toFixed(2)),
+      },
+      domains: filteredDomains.slice(0, limit),
+      purchaseOrders: filteredPos.slice(0, limit).map((po) => ({
+        id: po.id,
+        poNumber: po.poNumber,
+        domaineName: po.domaineName,
+        date: po.date,
+        expectedDeliveryDate: po.expectedDeliveryDate ?? '',
+        statut: po.statut,
+        totalBottles: po.totalBottles,
+        totalHT: Number(po.totalHT.toFixed(2)),
+      })),
+    };
+  },
+  toCards(output) {
+    const totals = (output.totals as Record<string, number>) ?? {};
+    const domains = (output.domains as Array<Record<string, unknown>>) ?? [];
+    const pos = (output.purchaseOrders as Array<Record<string, unknown>>) ?? [];
+    const cards: ResultCard[] = [];
+
+    cards.push({
+      id: 'card_domains_suppliers',
+      title: `Domaines fournisseurs (${totals.domainsCount ?? domains.length})`,
+      metrics: [
+        {
+          label: 'Dettes domaines HT',
+          value: formatEUR(totals.dettesDomainesHT ?? 0),
+          tone: (totals.dettesDomainesHT ?? 0) > 0 ? 'warn' : 'ok',
+        },
+        {
+          label: 'Lots non payés',
+          value: String(totals.unpaidLotsCount ?? 0),
+        },
+        {
+          label: 'BC ouverts',
+          value: `${totals.openPurchaseOrdersCount ?? 0} (${formatEUR(totals.openPurchaseOrdersHT ?? 0)})`,
+        },
+      ],
+      items: domains.slice(0, 8).map((d) => ({
+        id: String(d.id),
+        title: `${d.nom}${d.region ? ` · ${d.region}` : ''}`,
+        subtitle: `${d.cuveesCount} cuvée(s) · ${d.delaiPaiement || '30 j'}${d.francoPortHT ? ` · Franco ${formatEUR(Number(d.francoPortHT))}` : ''}`,
+        badge:
+          Number(d.unpaidLotsHT) > 0
+            ? `Dû ${formatEUR(Number(d.unpaidLotsHT))}`
+            : Number(d.deficitBottles) > 0
+              ? `-${d.deficitBottles} btl`
+              : `${d.dispoBottles} btl`,
+        badgeTone:
+          Number(d.unpaidLotsHT) > 0
+            ? 'warn'
+            : Number(d.deficitBottles) > 0
+              ? 'bad'
+              : 'ok',
+        action: {
+          type: 'navigate',
+          tab: 'domains',
+          search: String(d.nom),
+        },
+      })),
+      actionLabel: 'Ouvrir Domaines & Achats',
+      action: { type: 'navigate', tab: 'domains' },
+    });
+
+    if (pos.length > 0) {
+      cards.push({
+        id: 'card_purchase_orders',
+        title: `Bons de commande (${pos.length})`,
+        items: pos.slice(0, 6).map((po) => ({
+          id: String(po.id),
+          title: `${po.poNumber} — ${po.domaineName}`,
+          subtitle: `${formatDateFR(String(po.date))} · ${po.totalBottles} btl`,
+          badge: String(po.statut),
+          badgeTone:
+            po.statut === 'recu'
+              ? 'ok'
+              : po.statut === 'envoye'
+                ? 'brand'
+                : 'neutral',
+          rightValue: formatEUR(Number(po.totalHT ?? 0)),
+          action: { type: 'navigate', tab: 'domains' },
+        })),
+      });
+    }
+
+    return cards;
+  },
+};
+
 export const TOOLS: Record<AssistantToolName, AssistantTool<any, any>> = {
   search_catalog_and_stock: searchCatalogAndStockTool,
   logistics_and_deliveries: logisticsAndDeliveriesTool,
@@ -1773,5 +2310,6 @@ export const TOOLS: Record<AssistantToolName, AssistantTool<any, any>> = {
   profitability_and_pricing: profitabilityAndPricingTool,
   customer_insights_and_recap: customerInsightsAndRecapTool,
   accounting_and_vat: accountingAndVatTool,
+  domains_and_purchase_orders: domainsAndPurchaseOrdersTool,
   prepare_operation: prepareOperationTool,
 };

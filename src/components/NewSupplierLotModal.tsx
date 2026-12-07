@@ -8,10 +8,12 @@ import {
   WineCatalogItem,
 } from '../types/wine';
 import { formatEUR } from '../utils/wineMath';
+import type { SupplierLotPrefill } from '../modules/assistant/types';
 
 interface NewSupplierLotModalProps {
   catalog: WineCatalogItem[];
   initialLot?: SupplierLot | null;
+  initialPrefill?: SupplierLotPrefill | null;
   onClose: () => void;
   onSaveLot: (lot: SupplierLot) => Promise<void> | void;
 }
@@ -19,35 +21,46 @@ interface NewSupplierLotModalProps {
 export const NewSupplierLotModal: React.FC<NewSupplierLotModalProps> = ({
   catalog,
   initialLot,
+  initialPrefill,
   onClose,
   onSaveLot,
 }) => {
   const defaultWine =
-    catalog.find((c) => c.id === initialLot?.catalogId) ?? catalog[0];
+    catalog.find(
+      (c) => c.id === (initialLot?.catalogId ?? initialPrefill?.catalogId)
+    ) ?? catalog[0];
 
   const [catalogId, setCatalogId] = useState(
-    initialLot?.catalogId ?? defaultWine?.id ?? ''
+    initialLot?.catalogId ?? initialPrefill?.catalogId ?? defaultWine?.id ?? ''
   );
   const [dateAchat, setDateAchat] = useState(
     initialLot?.dateAchat ?? new Date().toISOString().slice(0, 10)
   );
   const [typeAchat, setTypeAchat] = useState<LotType>(
-    initialLot?.typeAchat ?? 'avance'
+    initialLot?.typeAchat ?? initialPrefill?.typeAchat ?? 'avance'
   );
   const [statutLot, setStatutLot] = useState<LotStatus>(
-    initialLot?.statutLot ?? 'commande_payee'
+    initialLot?.statutLot ?? initialPrefill?.statutLot ?? 'commande_payee'
   );
   const [qteCommandee, setQteCommandee] = useState(
-    initialLot?.qteCommandee ?? 6
+    initialLot?.qteCommandee ?? initialPrefill?.qteCommandee ?? 6
   );
-  const [qteRecue, setQteRecue] = useState(initialLot?.qteRecue ?? 0);
+  const [qteRecue, setQteRecue] = useState(
+    initialLot?.qteRecue ??
+      (initialPrefill?.statutLot === 'recu_cave'
+        ? initialPrefill?.qteCommandee ?? 6
+        : 0)
+  );
   const [coutUnitaireHT, setCoutUnitaireHT] = useState(
-    initialLot?.coutUnitaireHT ?? defaultWine?.tarifAchatHT ?? 0
+    initialLot?.coutUnitaireHT ??
+      initialPrefill?.coutUnitaireHT ??
+      defaultWine?.tarifAchatHT ??
+      0
   );
   const [shippingHT, setShippingHT] = useState(initialLot?.shippingHT ?? 0);
   const [tvaRatePct, setTvaRatePct] = useState(initialLot?.tvaRatePct ?? 20);
   const [referenceFacture, setReferenceFacture] = useState(
-    initialLot?.referenceFacture ?? ''
+    initialLot?.referenceFacture ?? initialPrefill?.referenceFacture ?? ''
   );
   const [paymentStatus, setPaymentStatus] = useState<LotPaymentStatus>(
     initialLot?.paymentStatus ?? 'non_paye'
@@ -55,7 +68,9 @@ export const NewSupplierLotModal: React.FC<NewSupplierLotModalProps> = ({
   const [paymentDueDate, setPaymentDueDate] = useState(
     initialLot?.paymentDueDate ?? ''
   );
-  const [notes, setNotes] = useState(initialLot?.notes ?? '');
+  const [notes, setNotes] = useState(
+    initialLot?.notes ?? initialPrefill?.notes ?? ''
+  );
   const [saving, setSaving] = useState(false);
 
   const handleWineChange = (id: string) => {

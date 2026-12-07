@@ -12,13 +12,15 @@ import {
   StockSummaryRow,
   WineCatalogItem,
 } from '../types/wine';
-import { formatEUR, getLogisticsCostHT } from '../utils/wineMath';
+import { formatEUR, getLogisticsCostHT, normalizeSearchText } from '../utils/wineMath';
+import type { DirectOrderPrefill } from '../modules/assistant/types';
 
 interface NewDirectOrderModalProps {
   catalog: WineCatalogItem[];
   stockRows: StockSummaryRow[];
   customers: CustomerSummary[];
   settings: AppSettings;
+  initialPrefill?: DirectOrderPrefill | null;
   onClose: () => void;
   onAddOrders: (orders: OrderLine[]) => Promise<void> | void;
 }
@@ -35,35 +37,79 @@ export const NewDirectOrderModal: React.FC<NewDirectOrderModalProps> = ({
   stockRows,
   customers,
   settings,
+  initialPrefill,
   onClose,
   onAddOrders,
 }) => {
-  const defaultWine = catalog[0];
-  const [source, setSource] = useState<OrderSource>('direct');
-  const [selectedCustomerKey, setSelectedCustomerKey] = useState<string>('');
-  const [prenomClient, setPrenomClient] = useState('');
-  const [nomClient, setNomClient] = useState('');
-  const [emailClient, setEmailClient] = useState('');
-  const [vente, setVente] = useState('Vente directe cave');
+  const defaultWine =
+    catalog.find((c) => c.id === initialPrefill?.catalogId) ?? catalog[0];
+
+  const matchedPrefillCustomer = useMemo(() => {
+    if (!initialPrefill) return undefined;
+    const email = initialPrefill.emailClient?.trim().toLowerCase();
+    if (email) {
+      const byEmail = customers.find((c) => c.email.toLowerCase() === email);
+      if (byEmail) return byEmail;
+    }
+    const full = normalizeSearchText(
+      `${initialPrefill.prenomClient ?? ''} ${initialPrefill.nomClient ?? ''}`
+    );
+    if (!full) return undefined;
+    return customers.find(
+      (c) => normalizeSearchText(`${c.prenom} ${c.nom}`) === full
+    );
+  }, [customers, initialPrefill]);
+
+  const [source, setSource] = useState<OrderSource>(
+    initialPrefill?.source ?? 'direct'
+  );
+  const [selectedCustomerKey, setSelectedCustomerKey] = useState<string>(
+    matchedPrefillCustomer?.key ?? ''
+  );
+  const [prenomClient, setPrenomClient] = useState(
+    initialPrefill?.prenomClient ?? matchedPrefillCustomer?.prenom ?? ''
+  );
+  const [nomClient, setNomClient] = useState(
+    initialPrefill?.nomClient ?? matchedPrefillCustomer?.nom ?? ''
+  );
+  const [emailClient, setEmailClient] = useState(
+    initialPrefill?.emailClient ?? matchedPrefillCustomer?.email ?? ''
+  );
+  const [vente, setVente] = useState(
+    initialPrefill?.source === 'perso'
+      ? 'Dégustation cave perso'
+      : 'Vente directe cave'
+  );
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
-  const [statut, setStatut] = useState<OrderStatus>('recu_lbg');
+  const [statut, setStatut] = useState<OrderStatus>(
+    initialPrefill?.statut ?? 'recu_lbg'
+  );
 
   // Payment & delivery
-  const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>('en_attente');
+  const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>(
+    initialPrefill?.source === 'perso' ? 'paye' : 'en_attente'
+  );
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('virement');
   const [amountPaidTTC, setAmountPaidTTC] = useState<string>('');
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>('remise_main');
   const [shippingFeeTTC, setShippingFeeTTC] = useState<number>(0);
-  const [deliveryAddress, setDeliveryAddress] = useState('');
-  const [notes, setNotes] = useState('');
+  const [deliveryAddress, setDeliveryAddress] = useState(
+    matchedPrefillCustomer?.shippingAddress ||
+      matchedPrefillCustomer?.billingAddress ||
+      ''
+  );
+  const [notes, setNotes] = useState(initialPrefill?.notes ?? '');
 
   // Multi-line items
   const [lines, setLines] = useState<DraftLine[]>(() => [
     {
       key: `line_${Date.now()}`,
       catalogId: defaultWine?.id ?? '',
-      qte: 1,
-      prixUnitaireTTC: defaultWine?.prixLbgTTC ?? 0,
+      qte: Math.max(1, initialPrefill?.qte ?? 1),
+      prixUnitaireTTC:
+        initialPrefill?.prixOverride !== undefined
+          ? initialPrefill.prixOverride
+          : defaultWine?.prixLbgTTC ?? 0,
     },
   ]);
 

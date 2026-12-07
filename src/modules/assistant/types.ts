@@ -15,6 +15,7 @@ export const ASSISTANT_TOOL_NAMES = [
   'profitability_and_pricing',
   'customer_insights_and_recap',
   'accounting_and_vat',
+  'domains_and_purchase_orders',
   'prepare_operation',
 ] as const;
 
@@ -182,7 +183,9 @@ export interface ChatMessage {
   model?: string;
   questionId?: string;
   vote?: 'up' | 'down';
+  mode?: 'gemini' | 'offline';
   error?: boolean;
+  retryPrompt?: string;
 }
 
 export interface AssistantThread {

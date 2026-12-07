@@ -125,7 +125,7 @@ import { NewDirectOrderModal } from './components/NewDirectOrderModal';
 import { NewSupplierLotModal } from './components/NewSupplierLotModal';
 import { InvoiceAIModal } from './components/InvoiceAIModal';
 import { AssistantPanel } from './modules/assistant/AssistantPanel';
-import type { AssistantAction, AssistantThread } from './modules/assistant/types';
+import type { AssistantAction, AssistantThread, CatalogItemPrefill, DirectOrderPrefill, SupplierLotPrefill } from './modules/assistant/types';
 
 const LEGACY_STORAGE_KEYS = {
   catalog: 'lbg_catalog_v3',
@@ -289,7 +289,13 @@ export default function App() {
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [invoiceAIModalOpen, setInvoiceAIModalOpen] = useState(false);
   const [directOrderModalOpen, setDirectOrderModalOpen] = useState(false);
+  const [directOrderPrefill, setDirectOrderPrefill] =
+    useState<DirectOrderPrefill | null>(null);
   const [supplierLotModalOpen, setSupplierLotModalOpen] = useState(false);
+  const [supplierLotPrefill, setSupplierLotPrefill] =
+    useState<SupplierLotPrefill | null>(null);
+  const [catalogItemPrefill, setCatalogItemPrefill] =
+    useState<CatalogItemPrefill | null>(null);
   const [editingLot, setEditingLot] = useState<SupplierLot | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -1302,19 +1308,27 @@ export default function App() {
   const handleExecuteAssistantAction = (action: AssistantAction) => {
     switch (action.type) {
       case 'navigate':
+        setAssistantOpen(false);
         setActiveTab(action.tab);
         break;
       case 'prefill_direct_order':
+        setDirectOrderPrefill(action.prefill);
+        setAssistantOpen(false);
         setDirectOrderModalOpen(true);
         break;
       case 'prefill_supplier_lot':
         setEditingLot(null);
+        setSupplierLotPrefill(action.prefill);
+        setAssistantOpen(false);
         setSupplierLotModalOpen(true);
         break;
       case 'prefill_catalog_item':
+        setCatalogItemPrefill(action.prefill);
+        setAssistantOpen(false);
         setActiveTab('catalog');
         break;
       case 'open_modal':
+        setAssistantOpen(false);
         if (action.modal === 'import_helloasso') setImportModalOpen(true);
         if (action.modal === 'invoice_ai') setInvoiceAIModalOpen(true);
         break;
@@ -1754,6 +1768,8 @@ export default function App() {
             <CatalogView
               catalog={catalog}
               settings={settings}
+              initialPrefill={catalogItemPrefill}
+              onConsumePrefill={() => setCatalogItemPrefill(null)}
               onSaveCatalogItem={handleSaveCatalogItem}
               onDeleteCatalogItem={handleDeleteCatalogItem}
             />
@@ -1818,7 +1834,11 @@ export default function App() {
           stockRows={stockRows}
           customers={customerSummaries}
           settings={settings}
-          onClose={() => setDirectOrderModalOpen(false)}
+          initialPrefill={directOrderPrefill}
+          onClose={() => {
+            setDirectOrderModalOpen(false);
+            setDirectOrderPrefill(null);
+          }}
           onAddOrders={handleAddDirectOrders}
         />
       )}
@@ -1827,9 +1847,11 @@ export default function App() {
         <NewSupplierLotModal
           catalog={catalog}
           initialLot={editingLot}
+          initialPrefill={supplierLotPrefill}
           onClose={() => {
             setSupplierLotModalOpen(false);
             setEditingLot(null);
+            setSupplierLotPrefill(null);
           }}
           onSaveLot={handleSaveLot}
         />
@@ -1845,6 +1867,12 @@ export default function App() {
           campaigns,
           settings,
           activeTab,
+          adjustments: stockAdjustments,
+          customerProfiles,
+          domains,
+          purchaseOrders,
+          expenses,
+          invoices,
         }}
         tabLabel={activeNavLabel}
         onExecuteAction={handleExecuteAssistantAction}

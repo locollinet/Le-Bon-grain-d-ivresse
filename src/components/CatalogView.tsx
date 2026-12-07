@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Search,
   Plus,
@@ -16,6 +16,7 @@ import {
   WineColor,
   WineFormat,
 } from '../types/wine';
+import type { CatalogItemPrefill } from '../modules/assistant/types';
 import {
   computeBottleEconomics,
   extractVintageFromCuvee,
@@ -27,6 +28,8 @@ import {
 interface CatalogViewProps {
   catalog: WineCatalogItem[];
   settings: AppSettings;
+  initialPrefill?: CatalogItemPrefill | null;
+  onConsumePrefill?: () => void;
   onSaveCatalogItem: (item: WineCatalogItem) => Promise<void>;
   onDeleteCatalogItem: (catalogId: string) => Promise<void>;
 }
@@ -61,6 +64,8 @@ const WINE_CERTIFICATIONS: WineCertification[] = [
 export const CatalogView: React.FC<CatalogViewProps> = ({
   catalog,
   settings,
+  initialPrefill,
+  onConsumePrefill,
   onSaveCatalogItem,
   onDeleteCatalogItem,
 }) => {
@@ -68,6 +73,37 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   const [regionFilter, setRegionFilter] = useState('all');
   const [editing, setEditing] = useState<WineCatalogItem | null>(null);
   const [isNew, setIsNew] = useState(false);
+
+  useEffect(() => {
+    if (!initialPrefill) return;
+    const cuvee = initialPrefill.cuvee ?? '';
+    const domaine = initialPrefill.domaine ?? '';
+    setIsNew(true);
+    setEditing({
+      id: `cat_${Date.now()}`,
+      vente: initialPrefill.vente || 'Vente directe',
+      canal: initialPrefill.canal || 'Club',
+      domaine,
+      cuvee,
+      millesime: extractVintageFromCuvee(cuvee),
+      appellation: '',
+      format: '75 cl',
+      certification: 'Bio (AB)',
+      apogee: '',
+      fournisseur: '',
+      reference: domaine && cuvee ? `${domaine} - ${cuvee}` : '',
+      region: initialPrefill.region || 'Bourgogne',
+      color: initialPrefill.color || 'Blanc',
+      tarifAchatHT: initialPrefill.tarifAchatHT ?? 0,
+      prixLbgTTC: initialPrefill.prixLbgTTC ?? 0,
+      benchTTC: initialPrefill.benchTTC ?? null,
+      benchSource: initialPrefill.benchSource ?? '',
+      dispoPublic: true,
+      tastingNotes: '',
+      notes: '',
+    });
+    onConsumePrefill?.();
+  }, [initialPrefill, onConsumePrefill]);
 
   const regions = useMemo(() => {
     const s = new Set<string>();

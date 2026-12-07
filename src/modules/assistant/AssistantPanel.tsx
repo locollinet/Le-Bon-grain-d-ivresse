@@ -7,6 +7,9 @@ import {
   History,
   Loader2,
   MessageSquarePlus,
+  Mic,
+  MicOff,
+  RotateCcw,
   Send,
   Sparkles,
   ThumbsDown,
@@ -18,6 +21,7 @@ import {
 import type { ActiveTab } from '../../types/wine';
 import { formatDateFR } from '../../utils/wineMath';
 import { askAssistant, sendAssistantFeedback } from './client';
+import { runOfflineAssistantFallback } from './offlineFallback';
 import {
   getContextualSuggestions,
   HELP_ARTICLES,
@@ -75,6 +79,73 @@ const TAB_NAMES: Record<ActiveTab, string> = {
   settings: 'Paramètres',
 };
 
+function renderInlineMarkdown(line: string): React.ReactNode {
+  const parts = line.split(/(\*\*[^*]+\*\*|_[^_]+_|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-[#141413]">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith('_') && part.endsWith('_') && part.length > 2) {
+      return (
+        <em key={idx} className="italic text-[#4A4945]">
+          {part.slice(1, -1)}
+        </em>
+      );
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="px-1 py-0.5 rounded bg-[#F3F1EC] text-[#721C24] font-mono text-[11px]"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+function renderAssistantMarkdown(text: string): React.ReactNode {
+  const lines = text.split('\n');
+  const nodes: React.ReactNode[] = [];
+  let bulletBuffer: string[] = [];
+
+  const flushBullets = (keyPrefix: string) => {
+    if (bulletBuffer.length === 0) return;
+    nodes.push(
+      <ul key={keyPrefix} className="list-disc pl-4 space-y-1">
+        {bulletBuffer.map((item, idx) => (
+          <li key={idx}>{renderInlineMarkdown(item)}</li>
+        ))}
+      </ul>
+    );
+    bulletBuffer = [];
+  };
+
+  lines.forEach((rawLine, i) => {
+    const trimmed = rawLine.trim();
+    const bulletMatch = trimmed.match(/^(?:[-•*]|\d+\.)\s+(.*)$/);
+    if (bulletMatch) {
+      bulletBuffer.push(bulletMatch[1]);
+      return;
+    }
+    flushBullets(`ul_${i}`);
+    if (!trimmed) {
+      nodes.push(<div key={`sp_${i}`} className="h-1.5" />);
+    } else {
+      nodes.push(<p key={`p_${i}`}>{renderInlineMarkdown(trimmed)}</p>);
+    }
+  });
+  flushBullets('ul_end');
+
+  return <div className="space-y-1">{nodes}</div>;
+}
+
 export const AssistantPanel: React.FC<AssistantPanelProps> = ({
   isOpen,
   onClose,
@@ -100,9 +171,11 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [listening, setListening] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const recognitionRef = useRef<{ stop: () => void } | null>(null);
 
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);
@@ -136,6 +209,21 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
       behavior: 'smooth',
     });
   }, [messages, isLoading, stepLabel]);
+
+  useEffect(() => {
+    if (!isOpen && recognitionRef.current) {
+      recognitionRef.current.stop();
+      recognitionRef.current = null;
+      setListening(false);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    return () => {
+      recognitionRef.current?.stop();
+      recognitionRef.current = null;
+    };
+  }, []);
 
   if (!isOpen) return null;
 
@@ -230,19 +318,47 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
     setShowHistory(false);
 
     if (!isOnline) {
-      const localHelp = searchHelpArticles(q, 2);
-      setMessages((prev) => [
-        ...prev,
-        {
+      setIsLoading(true);
+      setStepLabel('Analyse locale hors-ligne…');
+      try {
+        const offline = await runOfflineAssistantFallback(q, ctx);
+        const assistantMsg: ChatMessage = {
           id: `msg_a_${Date.now()}`,
           role: 'assistant',
-          error: true,
-          text:
-            localHelp.length > 0
-              ? `Mode hors-ligne : voici la fiche d’aide locale la plus proche (« ${localHelp[0].title} ») — ${localHelp[0].summary}`
-              : 'Vous êtes hors-ligne. L’assistant IA nécessite une connexion internet pour interroger Gemini.',
-        },
-      ]);
+          mode: 'offline',
+          text: offline.answer.text,
+          cards: offline.cards,
+          followUps: offline.answer.followUps,
+          usedTools: offline.answer.usedTools,
+          model: 'offline-deterministic',
+          questionId: `offline_${Date.now()}`,
+        };
+        const nextMessages = [...withUser, assistantMsg];
+        setMessages(nextMessages);
+        persistThread(
+          nextMessages,
+          history,
+          activeThreadId,
+          activeThreadCreatedAt
+        );
+      } catch {
+        const localHelp = searchHelpArticles(q, 2);
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `msg_a_${Date.now()}`,
+            role: 'assistant',
+            error: true,
+            text:
+              localHelp.length > 0
+                ? `Mode hors-ligne : voici la fiche d’aide locale la plus proche (« ${localHelp[0].title} ») — ${localHelp[0].summary}`
+                : 'Vous êtes hors-ligne et le moteur local n’a pas pu traiter la demande.',
+          },
+        ]);
+      } finally {
+        setIsLoading(false);
+        setStepLabel('');
+      }
       return;
     }
 
@@ -260,6 +376,7 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
       const assistantMsg: ChatMessage = {
         id: `msg_a_${Date.now()}`,
         role: 'assistant',
+        mode: res.mode,
         text: res.answer.text,
         cards: res.cards,
         followUps: res.answer.followUps,
@@ -283,6 +400,7 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
           id: `msg_e_${Date.now()}`,
           role: 'assistant',
           error: true,
+          retryPrompt: q,
           text: msg,
         },
       ]);
@@ -290,6 +408,64 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
       setIsLoading(false);
       setStepLabel('');
     }
+  };
+
+  const toggleDictation = () => {
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
+    const win = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        maxAlternatives: number;
+        onresult: ((event: { results?: ArrayLike<ArrayLike<{ transcript?: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        maxAlternatives: number;
+        onresult: ((event: { results?: ArrayLike<ArrayLike<{ transcript?: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+    };
+    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `err_mic_${Date.now()}`,
+          role: 'assistant',
+          error: true,
+          text: 'La dictée vocale native n’est pas disponible sur ce navigateur (utilisez Chrome ou Safari, ou saisissez directement votre demande).',
+        },
+      ]);
+      return;
+    }
+    const rec = new SpeechRec();
+    rec.lang = 'fr-FR';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    rec.onresult = (event) => {
+      const transcript = event.results?.[0]?.[0]?.transcript?.trim() ?? '';
+      if (transcript) {
+        setInput((prev) => (prev ? `${prev} ${transcript}` : transcript));
+      }
+    };
+    rec.onerror = () => setListening(false);
+    rec.onend = () => setListening(false);
+    recognitionRef.current = rec;
+    setListening(true);
+    rec.start();
   };
 
   const handleVote = async (msg: ChatMessage, vote: 'up' | 'down') => {
@@ -727,13 +903,30 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
             return (
               <div key={msg.id} className="space-y-2.5">
                 <div
-                  className={`px-3.5 py-2.5 rounded-2xl rounded-bl-sm border text-xs leading-relaxed whitespace-pre-line ${
+                  className={`px-3.5 py-2.5 rounded-2xl rounded-bl-sm border text-xs leading-relaxed ${
                     msg.error
-                      ? 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+                      ? 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C] whitespace-pre-line'
                       : 'bg-white border-[#E5E4DF] text-[#141413]'
                   }`}
                 >
-                  {msg.text}
+                  {msg.error ? (
+                    <div className="space-y-2">
+                      <div>{msg.text}</div>
+                      {msg.retryPrompt && (
+                        <button
+                          type="button"
+                          onClick={() => handleSend(msg.retryPrompt)}
+                          disabled={isLoading}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-[#B91C1C] bg-white hover:bg-[#FEE2E2] border border-[#FECACA] rounded-md transition-colors disabled:opacity-50"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>Réessayer</span>
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    renderAssistantMarkdown(msg.text)
+                  )}
                 </div>
 
                 {msg.cards &&
@@ -756,7 +949,8 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
 
                 {msg.questionId && !msg.error && (
                   <div className="flex items-center justify-between px-1 text-[11px] text-[#9E9B93]">
-                    <span>
+                    <span className="truncate">
+                      {msg.mode === 'offline' ? 'Mode local déterministe · ' : ''}
                       {msg.usedTools && msg.usedTools.length > 0
                         ? `Sources : ${msg.usedTools.join(', ')}`
                         : 'Réponse directe'}
@@ -810,12 +1004,30 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
           className="p-3.5 bg-white border-t border-[#E5E4DF]"
         >
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleDictation}
+              disabled={isLoading}
+              title={listening ? 'Arrêter la dictée' : 'Dictée vocale (FR)'}
+              aria-label={listening ? 'Arrêter la dictée' : 'Dictée vocale'}
+              className={`p-2 rounded-lg border transition-colors shrink-0 ${
+                listening
+                  ? 'bg-[#B91C1C] border-[#B91C1C] text-white animate-pulse'
+                  : 'bg-[#FAF9F7] border-[#D8D6D0] text-[#6B6B66] hover:text-[#141413] hover:bg-[#F3F1EC]'
+              }`}
+            >
+              {listening ? (
+                <MicOff className="w-4 h-4" />
+              ) : (
+                <Mic className="w-4 h-4" />
+              )}
+            </button>
             <input
               ref={inputRef}
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Posez une question ou demandez une saisie (⌘K)…"
+              placeholder="Posez une question, dictez ou demandez une saisie (⌘K)…"
               disabled={isLoading}
               className="flex-1 px-3.5 py-2 text-xs bg-[#FAF9F7] border border-[#D8D6D0] rounded-lg focus:outline-none focus:border-[#721C24] focus:bg-white disabled:opacity-60"
             />

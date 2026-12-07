@@ -4,8 +4,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { ThinkingLevel } from '@google/genai';
 import { createApp } from '../server.ts';
-import { setAiClientFactory, type AiClientLike } from '../server/gemini.ts';
+import { parseFinalAnswerJson } from '../server/aiAssistant.ts';
+import {
+  assistantModelList,
+  buildModelConfig,
+  setAiClientFactory,
+  type AiClientLike,
+} from '../server/gemini.ts';
 import { MAX_CALLS_PER_QUESTION, resetGuardsForTest } from '../server/guard.ts';
 import {
   DEFAULT_SETTINGS,
@@ -37,6 +44,7 @@ import {
 import { ASSISTANT_TOOL_NAMES } from '../src/modules/assistant/types.ts';
 import { trimHistorySafely } from '../src/modules/assistant/client.ts';
 import { searchHelpArticles } from '../src/modules/assistant/helpContent.ts';
+import { runOfflineAssistantFallback } from '../src/modules/assistant/offlineFallback.ts';
 
 function buildSeedContext(overrides?: Partial<AssistantToolContext>): AssistantToolContext {
   return {
@@ -544,4 +552,308 @@ test('Express /api/ai/assistant preserves thoughtSignature, validates allowedToo
     });
     assert.equal(fbRes.status, 200);
   });
+});
+
+test('Enriched search supports Chablis region, multi-domaine OR, onlyHiddenPublic and stock adjustments', async () => {
+  // Region "Chablis" resolves Pattes-Loup wines via appellation/cuvee even if region is "Bourgogne"
+  const chablisOut = await TOOLS.search_catalog_and_stock.run(buildSeedContext(), {
+    region: 'Chablis',
+    stockState: 'dispo',
+  });
+  const chablisItems = chablisOut.items as Array<Record<string, unknown>>;
+  assert.ok(chablisItems.length > 0);
+  assert.ok(chablisItems.some((i) => String(i.domaine).includes('Pattes-Loup')));
+
+  // Multi-domaine OR
+  const multiDomOut = await TOOLS.search_catalog_and_stock.run(buildSeedContext(), {
+    domaine: 'Pattes-Loup et Pataille',
+    limit: 20,
+  });
+  const doms = new Set(
+    (multiDomOut.items as Array<Record<string, unknown>>).map((i) =>
+      String(i.domaine)
+    )
+  );
+  assert.ok(doms.size >= 2);
+
+  // Stock adjustments reduce disponibleVente accurately
+  const beforeOut = await TOOLS.search_catalog_and_stock.run(buildSeedContext(), {
+    query: 'Vent d Ange 2020',
+  });
+  const beforeItem = (beforeOut.items as Array<Record<string, unknown>>)[0];
+  assert.ok(beforeItem);
+
+  const adjCtx = buildSeedContext({
+    adjustments: [
+      {
+        id: 'adj_1',
+        catalogId: String(beforeItem.id),
+        date: '2026-10-20',
+        reason: 'casse',
+        qtyDelta: -2,
+        unitCostHT: 15,
+        createdByUid: 'u1',
+        createdAt: '2026-10-20T10:00:00Z',
+      },
+    ],
+  });
+  const afterOut = await TOOLS.search_catalog_and_stock.run(adjCtx, {
+    query: 'Vent d Ange 2020',
+  });
+  const afterItem = (afterOut.items as Array<Record<string, unknown>>)[0];
+  assert.equal(
+    Number(afterItem.disponibleVente),
+    Number(beforeItem.disponibleVente) - 2
+  );
+
+  // onlyHiddenPublic catches available wines with dispoPublic === false
+  const hiddenCatalog = INITIAL_CATALOG.map((c) =>
+    c.id === String(beforeItem.id) ? { ...c, dispoPublic: false } : c
+  );
+  const hiddenOut = await TOOLS.search_catalog_and_stock.run(
+    buildSeedContext({ catalog: hiddenCatalog }),
+    { onlyHiddenPublic: true }
+  );
+  const hiddenIds = (hiddenOut.items as Array<Record<string, unknown>>).map(
+    (i) => i.id
+  );
+  assert.ok(hiddenIds.includes(beforeItem.id));
+});
+
+test('accounting_and_vat and profitability_and_pricing align with expenses, invoices and credit notes', async () => {
+  const ctx = buildSeedContext({
+    expenses: [
+      {
+        id: 'exp_1',
+        date: '2026-10-12',
+        category: 'stockage',
+        label: 'Entrepôt octobre',
+        amountHT: 100,
+        tvaRatePct: 20,
+        createdByUid: 'u1',
+        createdAt: '2026-10-12T10:00:00Z',
+        updatedAt: '2026-10-12T10:00:00Z',
+      },
+    ],
+    invoices: [
+      {
+        id: 'inv_1',
+        docType: 'facture',
+        invoiceNumber: 'FA-2026-0001',
+        refCommande: 'REF-1',
+        date: '2026-10-10',
+        vente: 'Tissot Octobre 2026',
+        customerSnapshot: {
+          customerType: 'particulier',
+          nom: 'Test',
+          prenom: 'Jean',
+          email: 'jean@test.fr',
+        },
+        companySnapshot: { companyName: "Le Bon Grain d'Ivresse" },
+        lines: [],
+        totalHT: 100,
+        totalTVA: 20,
+        totalTTC: 120,
+        paymentStatus: 'en_attente',
+        createdByUid: 'u1',
+        createdAt: '2026-10-10T10:00:00Z',
+      },
+      {
+        id: 'av_1',
+        docType: 'avoir',
+        invoiceNumber: 'AV-2026-0001',
+        relatedInvoiceId: 'inv_1',
+        refCommande: 'REF-1',
+        date: '2026-10-15',
+        vente: 'Tissot Octobre 2026',
+        customerSnapshot: {
+          customerType: 'particulier',
+          nom: 'Test',
+          prenom: 'Jean',
+          email: 'jean@test.fr',
+        },
+        companySnapshot: { companyName: "Le Bon Grain d'Ivresse" },
+        lines: [],
+        totalHT: -50,
+        totalTVA: -10,
+        totalTTC: -60,
+        createdByUid: 'u1',
+        createdAt: '2026-10-15T10:00:00Z',
+      },
+    ],
+  });
+
+  const vatBase = await TOOLS.accounting_and_vat.run(buildSeedContext(), {
+    periodMonth: '2026-10',
+  });
+  const vatFull = await TOOLS.accounting_and_vat.run(ctx, {
+    periodMonth: '2026-10',
+  });
+  assert.equal(
+    Number(((vatFull.vat as any).tvaDeductibleCharges).toFixed(2)),
+    20
+  );
+  assert.equal(
+    Number(
+      ((vatFull.vat as any).tvaCollectee - (vatBase.vat as any).tvaCollectee).toFixed(2)
+    ),
+    10
+  );
+  assert.equal((vatFull.counts as any).creditNotesCount, 1);
+
+  const pnlBase = await TOOLS.profitability_and_pricing.run(buildSeedContext(), {
+    periodMonth: '2026-10',
+  });
+  const pnlFull = await TOOLS.profitability_and_pricing.run(ctx, {
+    periodMonth: '2026-10',
+    onlySold: true,
+  });
+  assert.equal((pnlFull.summary as any).totalExpensesHT, 100);
+  assert.equal(
+    Number(
+      (
+        (pnlBase.summary as any).resultatNetExploitationHT -
+        (pnlFull.summary as any).resultatNetExploitationHT
+      ).toFixed(2)
+    ),
+    100
+  );
+});
+
+test('domains_and_purchase_orders tracks unpaid lots, franco and open POs', async () => {
+  const ctx = buildSeedContext({
+    lots: [
+      ...INITIAL_LOTS,
+      {
+        id: 'lot_unpaid_1',
+        catalogId: 'cat_tissot_dd',
+        dateAchat: '2026-10-15',
+        typeAchat: 'allocation',
+        qteCommandee: 12,
+        qteRecue: 0,
+        coutUnitaireHT: 14.6,
+        shippingHT: 10,
+        statutLot: 'commande_payee',
+        referenceFacture: 'FAC-TISSOT-99',
+        paymentStatus: 'non_paye',
+      },
+    ],
+    purchaseOrders: [
+      {
+        id: 'po_1',
+        poNumber: 'PO-2026-0001',
+        domaineName: 'Domaine Tissot',
+        date: '2026-10-18',
+        statut: 'envoye',
+        lines: [],
+        totalBottles: 24,
+        totalHT: 420,
+        createdByUid: 'u1',
+        createdAt: '2026-10-18T10:00:00Z',
+        updatedAt: '2026-10-18T10:00:00Z',
+      },
+    ],
+  });
+
+  const out = await TOOLS.domains_and_purchase_orders.run(ctx, {
+    domaineQuery: 'Tissot',
+    onlyUnpaidLots: true,
+  });
+  assert.equal((out.totals as any).unpaidLotsCount, 1);
+  assert.equal((out.totals as any).openPurchaseOrdersCount, 1);
+  assert.ok((out.totals as any).dettesDomainesHT > 180);
+  assert.ok(TOOLS.domains_and_purchase_orders.toCards(out, ctx).length >= 2);
+});
+
+test('runOfflineAssistantFallback routes queries accurately and enforces privacy', async () => {
+  const defRes = await runOfflineAssistantFallback(
+    'Quelles cuvées dois-je recommander au domaine ?',
+    buildSeedContext()
+  );
+  assert.deepEqual(defRes.answer.usedTools, ['stock_alerts_and_advances']);
+  assert.ok(defRes.cards.length > 0);
+
+  const anonRes = await runOfflineAssistantFallback(
+    'Liste nos clients ayant des bouteilles prêtes en cave',
+    buildSeedContext({ settings: { ...DEFAULT_SETTINGS, anonymizeClients: true } })
+  );
+  assert.deepEqual(anonRes.answer.usedTools, ['customer_insights_and_recap']);
+  const serialized = JSON.stringify(anonRes);
+  assert.equal(serialized.includes('Piereschi'), false);
+  assert.equal(serialized.includes('yahoo.fr'), false);
+});
+
+test('buildModelConfig sets MINIMAL on flash-lite, metadata declares microphone, and server timeout triggers fallback', async () => {
+  const models = assistantModelList();
+  assert.deepEqual(models, ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']);
+
+  const metadata = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'metadata.json'), 'utf8')
+  ) as { requestFramePermissions?: string[] };
+  assert.ok(metadata.requestFramePermissions?.includes('microphone'));
+
+  const liteCfg = buildModelConfig('gemini-3.1-flash-lite', { temperature: 0.2 });
+  assert.equal('temperature' in liteCfg, false);
+  assert.equal(liteCfg.thinkingConfig?.thinkingLevel, ThinkingLevel.MINIMAL);
+
+  const hydroCfg = buildModelConfig('gemini-4-hydrogen', { temperature: 0.2 });
+  assert.equal('temperature' in hydroCfg, false);
+  assert.equal(hydroCfg.thinkingConfig?.thinkingLevel, ThinkingLevel.LOW);
+
+  const parsedFallback = parseFinalAnswerJson(
+    'Voici les **3 cuvées** disponibles en cave.',
+    ['search_catalog_and_stock']
+  );
+  assert.ok(parsedFallback.followUps.length >= 2);
+  const directOutOfScope = parseFinalAnswerJson('Hors domaine.', []);
+  assert.deepEqual(directOutOfScope.followUps, []);
+
+  // Server timeout on round 0 falls back cleanly to secondary model
+  const prevTimeout = process.env.GEMINI_ASSISTANT_TIMEOUT_MS;
+  process.env.GEMINI_ASSISTANT_TIMEOUT_MS = '500';
+  try {
+    await withTestServer(async (baseUrl) => {
+      const seenModels: string[] = [];
+      setAiClientFactory(() => ({
+        models: {
+          async generateContent(params) {
+            seenModels.push(params.model);
+            if (seenModels.length === 1) {
+              return new Promise(() => {
+                // Never resolves -> triggers 500ms timeout
+              });
+            }
+            return {
+              text: 'Réponse directe en **Markdown** via repli rapide.',
+            } as any;
+          },
+        },
+      }));
+
+      const res = await fetch(`${baseUrl}/api/ai/assistant`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          questionId: 'q-timeout-fallback',
+          history: [{ role: 'user', parts: [{ text: 'Bonjour' }] }],
+          allowedTools: [],
+          scope: { activeTab: 'dashboard', anonymizeClients: false, userLabel: 'Test' },
+        }),
+      });
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as any;
+      assert.equal(seenModels.length, 2);
+      assert.equal(data.model, 'gemini-3.1-flash-lite');
+      assert.equal(
+        data.answer.text,
+        'Réponse directe en **Markdown** via repli rapide.'
+      );
+    });
+  } finally {
+    if (prevTimeout === undefined) {
+      delete process.env.GEMINI_ASSISTANT_TIMEOUT_MS;
+    } else {
+      process.env.GEMINI_ASSISTANT_TIMEOUT_MS = prevTimeout;
+    }
+  }
 });

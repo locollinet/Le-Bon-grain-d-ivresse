@@ -16,6 +16,7 @@ import type {
 
 export const MAX_HISTORY_TURNS = 16;
 const MAX_CLIENT_ROUNDS = 5;
+const REQUEST_TIMEOUT_MS = 25_000;
 
 const TOOL_STEP_LABELS: Record<AssistantToolName, string> = {
   search_catalog_and_stock: 'Je consulte le catalogue et le stock temps réel…',
@@ -24,6 +25,7 @@ const TOOL_STEP_LABELS: Record<AssistantToolName, string> = {
   profitability_and_pricing: 'Je calcule les marges nettes et benchmarks…',
   customer_insights_and_recap: 'J’analyse l’historique des clients…',
   accounting_and_vat: 'Je vérifie la TVA et les factures à émettre…',
+  domains_and_purchase_orders: 'Je consulte les domaines et bons de commande…',
   prepare_operation: 'Je vérifie les doublons et prépare le formulaire…',
 };
 
@@ -54,6 +56,14 @@ export function trimHistorySafely(
   return history.slice(-1);
 }
 
+class AssistantHttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 async function postAssistant(
   url: string,
   body: unknown,
@@ -66,15 +76,33 @@ async function postAssistant(
     headers['X-Question-Id'] = questionId;
   }
 
-  const response = await fetch(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-  });
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new AssistantHttpError(
+        504,
+        'Délai de réponse dépassé (> 25 s) lors de la requête serveur.'
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+  }
 
   const rawText = await response.text();
   if (!rawText.trim()) {
-    throw new Error(
+    throw new AssistantHttpError(
+      response.status,
       `Réponse vide du serveur (HTTP ${response.status}). Vérifiez que le serveur Express tourne bien.`
     );
   }
@@ -83,14 +111,16 @@ async function postAssistant(
   try {
     parsed = JSON.parse(rawText);
   } catch {
-    throw new Error(
+    throw new AssistantHttpError(
+      response.status,
       `Réponse invalide du serveur (HTTP ${response.status}) : impossible de lire le JSON.`
     );
   }
 
   if (!response.ok) {
     const errObj = parsed as { error?: string };
-    throw new Error(
+    throw new AssistantHttpError(
+      response.status,
       errObj?.error || `Erreur serveur HTTP ${response.status}.`
     );
   }
@@ -116,9 +146,18 @@ function isValidServerResponse(data: unknown): data is AssistantServerResponse {
 export interface AskAssistantResult {
   questionId: string;
   model: string;
+  mode: 'gemini' | 'offline';
   answer: AssistantAnswer;
   cards: ResultCard[];
   history: AssistantContent[];
+}
+
+function dedupeCards(cards: ResultCard[]): ResultCard[] {
+  const map = new Map<string, ResultCard>();
+  for (const card of cards) {
+    map.set(card.id, card);
+  }
+  return Array.from(map.values());
 }
 
 export async function askAssistant(params: {
@@ -171,11 +210,12 @@ export async function askAssistant(params: {
       return {
         questionId,
         model: raw.model,
+        mode: 'gemini',
         answer: {
           ...raw.answer,
           usedTools: Array.from(usedTools),
         },
-        cards: collectedCards,
+        cards: dedupeCards(collectedCards),
         history: finalHistory,
       };
     }

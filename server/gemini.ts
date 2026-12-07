@@ -93,8 +93,11 @@ export function buildModelConfig(
   const config: NonNullable<GenerateContentParameters['config']> = { ...base };
   if (isGemini3Or4Model(model)) {
     delete config.temperature;
+    const lower = model.toLowerCase();
     config.thinkingConfig = {
-      thinkingLevel: ThinkingLevel.LOW,
+      thinkingLevel: lower.includes('flash-lite')
+        ? ThinkingLevel.MINIMAL
+        : ThinkingLevel.LOW,
     };
   }
   return config;
