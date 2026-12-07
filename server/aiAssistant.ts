@@ -216,6 +216,10 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function getRetryDelayMs(baseMs: number): number {
+  return getAssistantTimeoutMs() < 2_000 ? Math.min(baseMs, 50) : baseMs;
+}
+
 export function buildSystemPrompt(
   scope: AssistantScope,
   contextSnapshot?: string
@@ -450,10 +454,15 @@ export function createAssistantRouter(): Router {
     }
 
     if (!isAiConfigured()) {
-      return res.status(503).json({
+      const configError: AssistantServerResponse = {
+        kind: 'error',
+        questionId: input.questionId,
+        status: 503,
         error:
           "Assistant IA indisponible : GEMINI_API_KEY n'est pas configurée côté serveur.",
-      });
+        retryable: false,
+      };
+      return res.status(200).json(configError);
     }
 
     const allowedSet = new Set<AssistantToolName>(input.allowedTools);
@@ -471,131 +480,109 @@ export function createAssistantRouter(): Router {
 
     const ai = getAiClient();
     const systemInstruction = buildSystemPrompt(input.scope, input.contextSnapshot);
-
-    let lastError: unknown = null;
-    for (let i = 0; i < candidates.length; i++) {
-      const model = candidates[i];
-      try {
-        const baseConfig =
-          declarations.length > 0
-            ? {
-                systemInstruction,
-                tools: [{ functionDeclarations: declarations }],
-              }
-            : {
-                systemInstruction,
-              };
-
-        const hasFallbackCandidate =
-          !input.lockedModel &&
-          (input.toolRound ?? 0) === 0 &&
-          i < candidates.length - 1;
-        const baseTimeoutMs = getAssistantTimeoutMs();
-        const timeoutMs = hasFallbackCandidate
-          ? Math.min(baseTimeoutMs, 25_000)
-          : baseTimeoutMs;
-        const callModelOnce = async () => {
-          let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-          return Promise.race([
-            ai.models.generateContent({
-              model,
-              contents: input.history as unknown as Content[],
-              config: buildModelConfig(model, baseConfig),
-            }),
-            new Promise<never>((_, reject) => {
-              timeoutHandle = setTimeout(() => {
-                reject(new Error(`Timeout Gemini ${model} (> ${timeoutMs}ms)`));
-              }, timeoutMs);
-            }),
-          ]).finally(() => {
-            if (timeoutHandle !== undefined) {
-              clearTimeout(timeoutHandle);
-            }
-          });
-        };
-
-        let response;
-        try {
-          response = await callModelOnce();
-        } catch (firstErr) {
-          if (!hasFallbackCandidate && isTransientGeminiError(firstErr)) {
-            await sleep(1_200);
-            response = await callModelOnce();
-          } else {
-            throw firstErr;
+    const baseConfig =
+      declarations.length > 0
+        ? {
+            systemInstruction,
+            tools: [{ functionDeclarations: declarations }],
           }
-        }
-
-        const candidateContent = response.candidates?.[0]?.content as
-          | AssistantContent
-          | undefined;
-
-        const rawCalls = (candidateContent?.parts ?? [])
-          .filter((p) => Boolean(p.functionCall?.name))
-          .map((p) => p.functionCall!)
-          .filter(
-            (fc) =>
-              typeof fc.name === 'string' &&
-              allowedSet.has(fc.name as AssistantToolName)
-          );
-
-        if (
-          rawCalls.length > 0 &&
-          candidateContent &&
-          (input.toolRound ?? 0) < MAX_TOOL_ROUNDS
-        ) {
-          const calls: AssistantToolCall[] = rawCalls.map((fc) => ({
-            id: fc.id,
-            name: fc.name as AssistantToolName,
-            args: isRecord(fc.args) ? fc.args : {},
-          }));
-
-          const payload: AssistantServerResponse = {
-            kind: 'tool_calls',
-            questionId: input.questionId,
-            model,
-            modelContent: candidateContent,
-            calls,
+        : {
+            systemInstruction,
           };
 
-          const usage = (response as { usageMetadata?: { promptTokenCount?: number; cachedContentTokenCount?: number; candidatesTokenCount?: number } }).usageMetadata;
-          console.info(
-            JSON.stringify({
-              event: 'assistant_tool_calls',
-              model,
-              toolRound: input.toolRound ?? 0,
-              tools: calls.map((c) => c.name),
-              hasSnapshot: Boolean(input.contextSnapshot),
-              promptTokens: usage?.promptTokenCount,
-              cachedTokens: usage?.cachedContentTokenCount,
-              outputTokens: usage?.candidatesTokenCount,
-              durationMs: Date.now() - startedAt,
-            })
-          );
-          return res.json(payload);
-        }
+    const isLockedOrFollowupRound =
+      Boolean(input.lockedModel) || (input.toolRound ?? 0) > 0;
+    const baseTimeoutMs = getAssistantTimeoutMs();
+    const attempts: Array<{ model: string; status?: number; durationMs: number }> = [];
+    let lastError: unknown = null;
+    let sawTransientError = false;
 
-        const usedTools = collectUsedToolsFromHistory(input.history);
-        const answer = parseFinalAnswerJson(
-          response.text ?? '',
-          usedTools,
-          input.scope,
-          Boolean(input.contextSnapshot)
+    const invokeModelAttempt = async (model: string, timeoutMs: number) => {
+      const attemptStart = Date.now();
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          ai.models.generateContent({
+            model,
+            contents: input.history as unknown as Content[],
+            config: buildModelConfig(model, baseConfig),
+          }),
+          new Promise<never>((_, reject) => {
+            timeoutHandle = setTimeout(() => {
+              reject(new Error(`Timeout Gemini ${model} (> ${timeoutMs}ms)`));
+            }, timeoutMs);
+          }),
+        ]);
+      } catch (err) {
+        attempts.push({
+          model,
+          status: getErrorStatusCode(err),
+          durationMs: Date.now() - attemptStart,
+        });
+        lastError = err;
+        if (isTransientGeminiError(err)) {
+          sawTransientError = true;
+        }
+        throw err;
+      } finally {
+        if (timeoutHandle !== undefined) {
+          clearTimeout(timeoutHandle);
+        }
+      }
+    };
+
+    const respondWithModelOutput = (
+      model: string,
+      response: Awaited<ReturnType<typeof ai.models.generateContent>>
+    ) => {
+      const candidateContent = response.candidates?.[0]?.content as
+        | AssistantContent
+        | undefined;
+
+      const rawCalls = (candidateContent?.parts ?? [])
+        .filter((p) => Boolean(p.functionCall?.name))
+        .map((p) => p.functionCall!)
+        .filter(
+          (fc) =>
+            typeof fc.name === 'string' &&
+            allowedSet.has(fc.name as AssistantToolName)
         );
+
+      const usage = (
+        response as {
+          usageMetadata?: {
+            promptTokenCount?: number;
+            cachedContentTokenCount?: number;
+            candidatesTokenCount?: number;
+          };
+        }
+      ).usageMetadata;
+
+      if (
+        rawCalls.length > 0 &&
+        candidateContent &&
+        (input.toolRound ?? 0) < MAX_TOOL_ROUNDS
+      ) {
+        const calls: AssistantToolCall[] = rawCalls.map((fc) => ({
+          id: fc.id,
+          name: fc.name as AssistantToolName,
+          args: isRecord(fc.args) ? fc.args : {},
+        }));
+
         const payload: AssistantServerResponse = {
-          kind: 'answer',
+          kind: 'tool_calls',
           questionId: input.questionId,
           model,
-          answer,
+          modelContent: candidateContent,
+          calls,
         };
 
-        const usage = (response as { usageMetadata?: { promptTokenCount?: number; cachedContentTokenCount?: number; candidatesTokenCount?: number } }).usageMetadata;
         console.info(
           JSON.stringify({
-            event: 'assistant_answer',
+            event: 'assistant_tool_calls',
             model,
             toolRound: input.toolRound ?? 0,
-            usedTools,
+            tools: calls.map((c) => c.name),
             hasSnapshot: Boolean(input.contextSnapshot),
             promptTokens: usage?.promptTokenCount,
             cachedTokens: usage?.cachedContentTokenCount,
@@ -604,11 +591,95 @@ export function createAssistantRouter(): Router {
           })
         );
         return res.json(payload);
-      } catch (err) {
-        lastError = err;
-        // Repli uniquement au premier tour quand aucun modèle n'est encore verrouillé
-        if (input.lockedModel || (input.toolRound ?? 0) > 0) {
+      }
+
+      const usedTools = collectUsedToolsFromHistory(input.history);
+      const answer = parseFinalAnswerJson(
+        response.text ?? '',
+        usedTools,
+        input.scope,
+        Boolean(input.contextSnapshot)
+      );
+      const payload: AssistantServerResponse = {
+        kind: 'answer',
+        questionId: input.questionId,
+        model,
+        answer,
+      };
+
+      console.info(
+        JSON.stringify({
+          event: 'assistant_answer',
+          model,
+          toolRound: input.toolRound ?? 0,
+          usedTools,
+          hasSnapshot: Boolean(input.contextSnapshot),
+          promptTokens: usage?.promptTokenCount,
+          cachedTokens: usage?.cachedContentTokenCount,
+          outputTokens: usage?.candidatesTokenCount,
+          durationMs: Date.now() - startedAt,
+        })
+      );
+      return res.json(payload);
+    };
+
+    // Pass 1 : premier passage sur les modèles candidats (ou modèle verrouillé)
+    for (let i = 0; i < candidates.length; i++) {
+      const model = candidates[i];
+      const hasFallbackCandidate = !isLockedOrFollowupRound && i < candidates.length - 1;
+      const timeoutMs = hasFallbackCandidate
+        ? Math.min(baseTimeoutMs, 25_000)
+        : baseTimeoutMs;
+
+      try {
+        let response;
+        try {
+          response = await invokeModelAttempt(model, timeoutMs);
+        } catch (firstErr) {
+          if (isLockedOrFollowupRound && isTransientGeminiError(firstErr)) {
+            await sleep(getRetryDelayMs(1_200));
+            response = await invokeModelAttempt(model, timeoutMs);
+          } else {
+            throw firstErr;
+          }
+        }
+        return respondWithModelOutput(model, response);
+      } catch {
+        if (isLockedOrFollowupRound) {
           break;
+        }
+      }
+    }
+
+    // Pass 2 : en cas de pic 503/réseau transitoire au tour 0, second passage espacé
+    if (
+      !isLockedOrFollowupRound &&
+      sawTransientError &&
+      candidates.length > 0 &&
+      Date.now() - startedAt < 25_000
+    ) {
+      const fallbackModel = candidates[candidates.length - 1];
+      await sleep(getRetryDelayMs(1_500));
+      try {
+        const retryResponse = await invokeModelAttempt(
+          fallbackModel,
+          Math.min(baseTimeoutMs, 25_000)
+        );
+        return respondWithModelOutput(fallbackModel, retryResponse);
+      } catch (pass2Err) {
+        if (
+          isTransientGeminiError(pass2Err) &&
+          candidates.length > 1 &&
+          Date.now() - startedAt < 25_000
+        ) {
+          const primaryModel = candidates[0];
+          await sleep(getRetryDelayMs(2_500));
+          try {
+            const primaryRetry = await invokeModelAttempt(primaryModel, baseTimeoutMs);
+            return respondWithModelOutput(primaryModel, primaryRetry);
+          } catch {
+            // Erreur finale gérée ci-dessous
+          }
         }
       }
     }
@@ -620,11 +691,22 @@ export function createAssistantRouter(): Router {
         status: formatted.status,
         toolRound: input.toolRound ?? 0,
         lockedModel: input.lockedModel,
+        attempts,
         message: formatted.raw,
         durationMs: Date.now() - startedAt,
       })
     );
-    return res.status(formatted.status).json({ error: formatted.message });
+    const errorPayload: AssistantServerResponse = {
+      kind: 'error',
+      questionId: input.questionId,
+      status: formatted.status,
+      error: formatted.message,
+      retryable:
+        formatted.status === 503 ||
+        formatted.status === 504 ||
+        formatted.status === 429,
+    };
+    return res.status(200).json(errorPayload);
   });
 
   router.post('/feedback', (req, res) => {

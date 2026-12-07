@@ -92,6 +92,14 @@ async function runCase(
     }
 
     const payload = (await res.json()) as AssistantServerResponse;
+    if (payload.kind === 'error') {
+      return {
+        id: testCase.id,
+        ok: false,
+        reason: `Assistant error (${payload.status}): ${payload.error}`,
+        toolsUsed,
+      };
+    }
     lockedModel = payload.model;
 
     if (payload.kind === 'tool_calls') {

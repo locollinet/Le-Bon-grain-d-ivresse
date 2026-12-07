@@ -1007,3 +1007,100 @@ test('Express /api/ai/assistant injects contextSnapshot in systemInstruction wit
     assert.ok(Array.isArray(data.answer.followUps) && data.answer.followUps.length >= 2);
   });
 });
+
+test('Express /api/ai/assistant returns HTTP 200 error envelope on 503 overload and recovers via Pass-2 retry', async () => {
+  const prevTimeout = process.env.GEMINI_ASSISTANT_TIMEOUT_MS;
+  process.env.GEMINI_ASSISTANT_TIMEOUT_MS = '1500';
+  try {
+    // 1. All attempts fail with 503 UNAVAILABLE -> HTTP 200 { kind: 'error', status: 503, retryable: true }
+    await withTestServer(async (baseUrl) => {
+      const seenModels: string[] = [];
+      setAiClientFactory(() => ({
+        models: {
+          async generateContent(params) {
+            seenModels.push(params.model);
+            const err = new Error(
+              '{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}'
+            ) as Error & { status?: number };
+            err.status = 503;
+            throw err;
+          },
+        },
+      }));
+
+      const res = await fetch(`${baseUrl}/api/ai/assistant`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          questionId: 'q-503-envelope',
+          history: [{ role: 'user', parts: [{ text: 'Tu sais qui je suis ?' }] }],
+          allowedTools: ['prepare_operation'],
+          scope: { activeTab: 'dashboard', anonymizeClients: false, userLabel: 'Romain' },
+        }),
+      });
+
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as any;
+      assert.equal(data.kind, 'error');
+      assert.equal(data.status, 503);
+      assert.equal(data.retryable, true);
+      assert.ok(data.error.includes('temporairement très sollicité'));
+      assert.deepEqual(seenModels, [
+        'gemini-4-hydrogen',
+        'gemini-3.1-flash-lite',
+        'gemini-3.1-flash-lite',
+        'gemini-4-hydrogen',
+      ]);
+    });
+
+    // 2. Pass-1 fails on both models with 503, Pass-2 recovers on gemini-3.1-flash-lite
+    await withTestServer(async (baseUrl) => {
+      const seenModels: string[] = [];
+      setAiClientFactory(() => ({
+        models: {
+          async generateContent(params) {
+            seenModels.push(params.model);
+            if (seenModels.length <= 2) {
+              const err = new Error(
+                '{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}'
+              ) as Error & { status?: number };
+              err.status = 503;
+              throw err;
+            }
+            return {
+              text: 'Oui, vous êtes **Romain Becker** de *Le Bon Grain d’Ivresse*.',
+            } as any;
+          },
+        },
+      }));
+
+      const res = await fetch(`${baseUrl}/api/ai/assistant`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          questionId: 'q-503-recover',
+          history: [{ role: 'user', parts: [{ text: 'Tu sais qui je suis ?' }] }],
+          allowedTools: ['prepare_operation'],
+          scope: { activeTab: 'dashboard', anonymizeClients: false, userLabel: 'Romain' },
+        }),
+      });
+
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as any;
+      assert.equal(data.kind, 'answer');
+      assert.equal(data.model, 'gemini-3.1-flash-lite');
+      assert.ok(data.answer.text.includes('Romain Becker'));
+      assert.deepEqual(seenModels, [
+        'gemini-4-hydrogen',
+        'gemini-3.1-flash-lite',
+        'gemini-3.1-flash-lite',
+      ]);
+    });
+  } finally {
+    if (prevTimeout === undefined) {
+      delete process.env.GEMINI_ASSISTANT_TIMEOUT_MS;
+    } else {
+      process.env.GEMINI_ASSISTANT_TIMEOUT_MS = prevTimeout;
+    }
+  }
+});

@@ -100,10 +100,11 @@ async function postAssistant(
   }
 
   const rawText = await response.text();
+  const contentType = response.headers.get('content-type') || 'inconnu';
   if (!rawText.trim()) {
     throw new AssistantHttpError(
       response.status,
-      `Réponse vide du serveur (HTTP ${response.status}). Vérifiez que le serveur Express tourne bien.`
+      `Réponse vide du serveur (HTTP ${response.status}, type ${contentType}). Vérifiez que le serveur Express tourne bien.`
     );
   }
 
@@ -111,9 +112,28 @@ async function postAssistant(
   try {
     parsed = JSON.parse(rawText);
   } catch {
+    console.error('[assistant] Non-JSON server response', {
+      status: response.status,
+      contentType,
+      redirected: response.redirected,
+      snippet: rawText.slice(0, 160),
+    });
     throw new AssistantHttpError(
       response.status,
-      `Réponse invalide du serveur (HTTP ${response.status}) : impossible de lire le JSON.`
+      `Réponse invalide du serveur (HTTP ${response.status}, type ${contentType}) : impossible de lire le JSON.`
+    );
+  }
+
+  if (
+    parsed &&
+    typeof parsed === 'object' &&
+    (parsed as { kind?: unknown }).kind === 'error' &&
+    typeof (parsed as { error?: unknown }).error === 'string'
+  ) {
+    const errPayload = parsed as { status?: unknown; error: string };
+    throw new AssistantHttpError(
+      typeof errPayload.status === 'number' ? errPayload.status : 503,
+      errPayload.error
     );
   }
 
@@ -128,7 +148,9 @@ async function postAssistant(
   return parsed;
 }
 
-function isValidServerResponse(data: unknown): data is AssistantServerResponse {
+function isValidServerResponse(
+  data: unknown
+): data is Exclude<AssistantServerResponse, { kind: 'error' }> {
   if (!data || typeof data !== 'object') return false;
   const obj = data as Record<string, unknown>;
   if (obj.kind === 'answer') {

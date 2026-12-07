@@ -155,6 +155,13 @@ export type AssistantServerResponse =
       questionId: string;
       model: string;
       answer: AssistantAnswer;
+    }
+  | {
+      kind: 'error';
+      questionId?: string;
+      status: number;
+      error: string;
+      retryable?: boolean;
     };
 
 export interface AssistantRequestBody {
