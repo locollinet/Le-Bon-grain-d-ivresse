@@ -238,6 +238,56 @@ function resolveCatalogMatches(
   return scored.sort((a, b) => b.score - a.score).map((s) => s.item);
 }
 
+const FRENCH_REGION_KEYWORDS = [
+  'france',
+  'bourgogne',
+  'chablis',
+  'maconnais',
+  'cote de nuits',
+  'cote de beaune',
+  'cote chalonnaise',
+  'jura',
+  'champagne',
+  'rhone',
+  'loire',
+  'languedoc',
+  'roussillon',
+  'beaujolais',
+  'alsace',
+  'provence',
+  'bandol',
+  'sud-ouest',
+  'sud ouest',
+  'bordeaux',
+  'savoie',
+  'alpes',
+  'corse',
+  'cognac',
+  'armagnac',
+  'anjou',
+  'saumur',
+  'sancerre',
+  'pouilly',
+  'vouvray',
+  'chinon',
+  'cahors',
+  'madiran',
+  'jurancon',
+  'bugey',
+  'auvergne',
+];
+
+function matchesOriginScope(
+  region: string,
+  originScope?: 'all' | 'france' | 'hors_france'
+): boolean {
+  if (!originScope || originScope === 'all') return true;
+  const norm = normalizeLoose(region);
+  if (!norm) return originScope === 'france';
+  const isFrench = FRENCH_REGION_KEYWORDS.some((kw) => norm.includes(kw));
+  return originScope === 'france' ? isFrench : !isFrench;
+}
+
 // ---------------------------------------------------------------------------
 // 1. search_catalog_and_stock
 // ---------------------------------------------------------------------------
@@ -245,6 +295,8 @@ interface SearchCatalogInput {
   query?: string;
   domaine?: string;
   region?: string;
+  originScope?: 'all' | 'france' | 'hors_france';
+  sortBy?: 'stock' | 'lowest_margin' | 'highest_margin';
   color?: string;
   vente?: string;
   stockState?: 'all' | 'dispo' | 'avance' | 'attente' | 'deficit';
@@ -303,6 +355,7 @@ const searchCatalogAndStockTool: AssistantTool<SearchCatalogInput> = {
           );
           if (!regAlts.some((r) => regHay.includes(r))) return false;
         }
+        if (!matchesOriginScope(c.region, input.originScope)) return false;
         if (col && !normalizeLoose(c.color).includes(col)) return false;
         if (ven && !normalizeLoose(c.vente).includes(ven)) return false;
         if (cert && !normalizeLoose(c.certification ?? '').includes(cert)) {
@@ -340,6 +393,15 @@ const searchCatalogAndStockTool: AssistantTool<SearchCatalogInput> = {
         return true;
       })
       .sort((a, b) => {
+        if (input.sortBy === 'lowest_margin') {
+          const aPriced = a.row.catalog.prixLbgTTC > 0 ? 0 : 1;
+          const bPriced = b.row.catalog.prixLbgTTC > 0 ? 0 : 1;
+          if (aPriced !== bPriced) return aPriced - bPriced;
+          return a.econ.margeEuro - b.econ.margeEuro;
+        }
+        if (input.sortBy === 'highest_margin') {
+          return b.econ.margeEuro - a.econ.margeEuro;
+        }
         if (state === 'deficit') {
           return a.row.disponibleVente - b.row.disponibleVente;
         }
@@ -909,6 +971,9 @@ interface ProfitabilityInput {
   groupBy?: 'campaign' | 'domaine' | 'cuvee';
   vente?: string;
   domaine?: string;
+  region?: string;
+  originScope?: 'all' | 'france' | 'hors_france';
+  sortOrder?: 'desc' | 'asc';
   periodMonth?: string;
   onlySold?: boolean;
   lowMarginThresholdPct?: number;
@@ -925,11 +990,12 @@ const profitabilityAndPricingTool: AssistantTool<ProfitabilityInput> = {
     const groupBy = input.groupBy ?? 'campaign';
     const ven = normalizeLoose(String(input.vente ?? ''));
     const dom = normalizeLoose(String(input.domaine ?? ''));
+    const regAlts = splitOrAlternatives(String(input.region ?? ''));
+    const originScope = input.originScope ?? 'all';
+    const sortOrder = input.sortOrder ?? 'desc';
     const periodMonth = parsePeriodFilter(input.periodMonth);
-    const threshold =
-      typeof input.lowMarginThresholdPct === 'number'
-        ? input.lowMarginThresholdPct
-        : 5;
+    const hasExplicitThreshold = typeof input.lowMarginThresholdPct === 'number';
+    const threshold = hasExplicitThreshold ? input.lowMarginThresholdPct! : 5;
 
     const catalogMap = new Map(ctx.catalog.map((c) => [c.id, c]));
 
@@ -961,6 +1027,13 @@ const profitabilityAndPricingTool: AssistantTool<ProfitabilityInput> = {
       const cat = catalogMap.get(o.catalogId);
       if (ven && !normalizeLoose(o.vente).includes(ven)) continue;
       if (dom && !normalizeLoose(cat?.domaine ?? '').includes(dom)) continue;
+      if (regAlts.length > 0) {
+        const regHay = normalizeLoose(
+          `${cat?.region ?? ''} ${cat?.appellation ?? ''} ${cat?.cuvee ?? ''}`
+        );
+        if (!regAlts.some((r) => regHay.includes(r))) continue;
+      }
+      if (!matchesOriginScope(cat?.region ?? '', originScope)) continue;
 
       const lineEcon = computeOrderLineEconomics(o, cat, ctx.settings);
       if (lineEcon.isPerso) {
@@ -1073,7 +1146,11 @@ const profitabilityAndPricingTool: AssistantTool<ProfitabilityInput> = {
             ? Number(((g.margeNette / g.coutTotalHT) * 100).toFixed(1))
             : 0,
       }))
-      .sort((a, b) => b.margeNette - a.margeNette)
+      .sort((a, b) =>
+        sortOrder === 'asc'
+          ? a.margeNette - b.margeNette
+          : b.margeNette - a.margeNette
+      )
       .slice(0, limit);
 
     const lowMarginCuvees = ctx.catalog
@@ -1081,19 +1158,30 @@ const profitabilityAndPricingTool: AssistantTool<ProfitabilityInput> = {
         if (input.onlySold && !soldCatalogIds.has(c.id)) return false;
         if (ven && !normalizeLoose(c.vente).includes(ven)) return false;
         if (dom && !normalizeLoose(c.domaine).includes(dom)) return false;
+        if (regAlts.length > 0) {
+          const regHay = normalizeLoose(
+            `${c.region} ${c.appellation ?? ''} ${c.cuvee}`
+          );
+          if (!regAlts.some((r) => regHay.includes(r))) return false;
+        }
+        if (!matchesOriginScope(c.region, originScope)) return false;
         return c.prixLbgTTC > 0;
       })
       .map((c) => ({
         item: c,
         econ: computeBottleEconomics(c, ctx.settings),
       }))
-      .filter((x) => x.econ.margePct < threshold || x.econ.margeEuro < 1)
+      .filter((x) => {
+        if (sortOrder === 'asc' && !hasExplicitThreshold) return true;
+        return x.econ.margePct < threshold || x.econ.margeEuro < 1;
+      })
       .sort((a, b) => a.econ.margeEuro - b.econ.margeEuro)
       .slice(0, limit)
       .map(({ item, econ }) => ({
         id: item.id,
         domaine: item.domaine,
         cuvee: item.cuvee,
+        region: item.region,
         tarifAchatHT: item.tarifAchatHT,
         prixLbgTTC: item.prixLbgTTC,
         benchTTC: item.benchTTC,

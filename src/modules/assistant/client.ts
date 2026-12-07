@@ -16,7 +16,7 @@ import type {
 
 export const MAX_HISTORY_TURNS = 16;
 const MAX_CLIENT_ROUNDS = 5;
-const REQUEST_TIMEOUT_MS = 25_000;
+const REQUEST_TIMEOUT_MS = 65_000;
 
 const TOOL_STEP_LABELS: Record<AssistantToolName, string> = {
   search_catalog_and_stock: 'Je consulte le catalogue et le stock temps réel…',
@@ -91,7 +91,7 @@ async function postAssistant(
     if (err instanceof Error && err.name === 'AbortError') {
       throw new AssistantHttpError(
         504,
-        'Délai de réponse dépassé (> 25 s) lors de la requête serveur.'
+        'Délai de réponse dépassé (> 65 s) lors de la requête serveur.'
       );
     }
     throw err;

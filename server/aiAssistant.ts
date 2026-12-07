@@ -128,7 +128,77 @@ export function getAssistantTimeoutMs(): number {
   if (Number.isFinite(raw) && raw >= 500) {
     return Math.floor(raw);
   }
-  return 20_000;
+  return 45_000;
+}
+
+function getErrorStatusCode(err: unknown): number | undefined {
+  if (!err || typeof err !== 'object') return undefined;
+  const obj = err as { status?: unknown; code?: unknown; message?: unknown };
+  if (typeof obj.status === 'number') return obj.status;
+  if (typeof obj.code === 'number') return obj.code;
+  if (typeof obj.message === 'string') {
+    const match = obj.message.match(/"code"\s*:\s*(\d{3})/);
+    if (match) return Number(match[1]);
+  }
+  return undefined;
+}
+
+function isTransientGeminiError(err: unknown): boolean {
+  const status = getErrorStatusCode(err);
+  if (status === 503 || status === 502 || status === 504) return true;
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  if (msg.includes('timeout gemini')) return false;
+  return (
+    msg.includes('unavailable') ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded') ||
+    msg.includes('econnreset') ||
+    msg.includes('fetch failed')
+  );
+}
+
+function formatGeminiErrorResponse(err: unknown): { status: number; message: string; raw: string } {
+  const raw = err instanceof Error ? err.message : "Erreur lors de l'appel à Gemini.";
+  const status = getErrorStatusCode(err);
+  const lower = raw.toLowerCase();
+
+  if (status === 503 || lower.includes('unavailable') || lower.includes('high demand')) {
+    return {
+      status: 503,
+      message:
+        'Le service IA Gemini est temporairement très sollicité. Veuillez réessayer dans quelques secondes.',
+      raw,
+    };
+  }
+  if (status === 429 || lower.includes('resource_exhausted')) {
+    return {
+      status: 429,
+      message:
+        "Limite de requêtes Gemini atteinte temporairement. Patientez un instant avant de réessayer.",
+      raw,
+    };
+  }
+  if (lower.includes('timeout gemini')) {
+    return {
+      status: 504,
+      message:
+        "L'assistant IA a mis trop de temps à répondre. Cliquez sur Réessayer.",
+      raw,
+    };
+  }
+  if (status === 401 || status === 403 || lower.includes('api_key_invalid')) {
+    return {
+      status: 502,
+      message:
+        "Clé API Gemini invalide ou refusée côté serveur. Vérifiez la configuration dans Settings > Secrets.",
+      raw,
+    };
+  }
+  return { status: 500, message: raw, raw };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export function buildSystemPrompt(scope: AssistantScope): string {
@@ -330,24 +400,45 @@ export function createAssistantRouter(): Router {
                 systemInstruction,
               };
 
-        const timeoutMs = getAssistantTimeoutMs();
-        let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-        const response = await Promise.race([
-          ai.models.generateContent({
-            model,
-            contents: input.history as unknown as Content[],
-            config: buildModelConfig(model, baseConfig),
-          }),
-          new Promise<never>((_, reject) => {
-            timeoutHandle = setTimeout(() => {
-              reject(new Error(`Timeout Gemini ${model} (> ${timeoutMs}ms)`));
-            }, timeoutMs);
-          }),
-        ]).finally(() => {
-          if (timeoutHandle !== undefined) {
-            clearTimeout(timeoutHandle);
+        const hasFallbackCandidate =
+          !input.lockedModel &&
+          (input.toolRound ?? 0) === 0 &&
+          i < candidates.length - 1;
+        const baseTimeoutMs = getAssistantTimeoutMs();
+        const timeoutMs = hasFallbackCandidate
+          ? Math.min(baseTimeoutMs, 25_000)
+          : baseTimeoutMs;
+        const callModelOnce = async () => {
+          let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+          return Promise.race([
+            ai.models.generateContent({
+              model,
+              contents: input.history as unknown as Content[],
+              config: buildModelConfig(model, baseConfig),
+            }),
+            new Promise<never>((_, reject) => {
+              timeoutHandle = setTimeout(() => {
+                reject(new Error(`Timeout Gemini ${model} (> ${timeoutMs}ms)`));
+              }, timeoutMs);
+            }),
+          ]).finally(() => {
+            if (timeoutHandle !== undefined) {
+              clearTimeout(timeoutHandle);
+            }
+          });
+        };
+
+        let response;
+        try {
+          response = await callModelOnce();
+        } catch (firstErr) {
+          if (!hasFallbackCandidate && isTransientGeminiError(firstErr)) {
+            await sleep(1_200);
+            response = await callModelOnce();
+          } else {
+            throw firstErr;
           }
-        });
+        }
 
         const candidateContent = response.candidates?.[0]?.content as
           | AssistantContent
@@ -421,12 +512,18 @@ export function createAssistantRouter(): Router {
       }
     }
 
-    const message =
-      lastError instanceof Error
-        ? lastError.message
-        : "Erreur lors de l'appel à Gemini.";
-    console.error('[assistant_error]', { message });
-    return res.status(500).json({ error: message });
+    const formatted = formatGeminiErrorResponse(lastError);
+    console.error(
+      JSON.stringify({
+        event: 'assistant_error',
+        status: formatted.status,
+        toolRound: input.toolRound ?? 0,
+        lockedModel: input.lockedModel,
+        message: formatted.raw,
+        durationMs: Date.now() - startedAt,
+      })
+    );
+    return res.status(formatted.status).json({ error: formatted.message });
   });
 
   router.post('/feedback', (req, res) => {

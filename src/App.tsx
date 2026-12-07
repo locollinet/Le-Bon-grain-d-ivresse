@@ -1592,17 +1592,6 @@ export default function App() {
 
           <div className="flex items-center gap-2 shrink-0">
             <button
-              onClick={() => setAssistantOpen(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 text-xs font-medium text-[#721C24] bg-[#721C24]/8 hover:bg-[#721C24]/15 border border-[#721C24]/25 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              title="Ouvrir l’Assistant Négoce IA (⌘K)"
-            >
-              <Bot className="w-3.5 h-3.5" />
-              <span>Assistant IA</span>
-              <kbd className="hidden md:inline-block ml-1 px-1 py-0.5 text-[10px] font-mono-num bg-white/80 border border-[#721C24]/20 rounded">
-                ⌘K
-              </kbd>
-            </button>
-            <button
               onClick={() => setInvoiceAIModalOpen(true)}
               className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 text-xs font-medium text-[#141413] bg-[#FAF9F7] hover:bg-[#ECEAE4] border border-[#D8D6D0] rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
@@ -1855,6 +1844,22 @@ export default function App() {
           }}
           onSaveLot={handleSaveLot}
         />
+      )}
+
+      {!assistantOpen && (
+        <button
+          type="button"
+          onClick={() => setAssistantOpen(true)}
+          aria-label="Ouvrir l’Assistant Négoce IA (⌘K)"
+          title="Assistant Négoce IA (⌘K)"
+          className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 px-4 py-3 text-xs font-semibold text-white bg-[#721C24] hover:bg-[#5B151C] active:scale-[0.98] rounded-full shadow-lg shadow-[#721C24]/30 border border-white/15 transition-all no-print cursor-pointer"
+        >
+          <Bot className="w-4 h-4 shrink-0" />
+          <span>Assistant IA</span>
+          <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-mono-num bg-white/15 text-white/90 rounded">
+            ⌘K
+          </kbd>
+        </button>
       )}
 
       <AssistantPanel

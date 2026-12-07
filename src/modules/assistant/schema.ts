@@ -24,7 +24,19 @@ export const TOOL_DECLARATIONS: FunctionDeclaration[] = [
         },
         region: {
           type: Type.STRING,
-          description: 'Région viticole, ex: "Jura", "Bourgogne", "Champagne", "Alsace", "Loire", "Vallée du Rhône".',
+          description: 'Région viticole ou pays, ex: "Jura", "Bourgogne", "Champagne", "Italie", "Espagne".',
+        },
+        originScope: {
+          type: Type.STRING,
+          enum: ['all', 'france', 'hors_france'],
+          description:
+            'Filtre géographique global : "hors_france" pour tous les vins étrangers (Italie, Espagne, etc.), "france" pour les régions françaises, "all" par défaut.',
+        },
+        sortBy: {
+          type: Type.STRING,
+          enum: ['stock', 'lowest_margin', 'highest_margin'],
+          description:
+            'Tri des résultats : "stock" par défaut, "lowest_margin" pour les cuvées qui rapportent le moins, "highest_margin" pour les plus rentables.',
         },
         color: {
           type: Type.STRING,
@@ -142,6 +154,22 @@ export const TOOL_DECLARATIONS: FunctionDeclaration[] = [
         domaine: {
           type: Type.STRING,
           description: 'Filtrer sur un domaine donné.',
+        },
+        region: {
+          type: Type.STRING,
+          description: 'Filtrer sur une région viticole ou un pays (ex: "Jura", "Italie", "Espagne").',
+        },
+        originScope: {
+          type: Type.STRING,
+          enum: ['all', 'france', 'hors_france'],
+          description:
+            'Filtre géographique global : "hors_france" pour tous les vins étrangers, "france" pour les régions françaises, "all" par défaut.',
+        },
+        sortOrder: {
+          type: Type.STRING,
+          enum: ['desc', 'asc'],
+          description:
+            '"desc" (par défaut, meilleures marges en premier) ou "asc" (marges les plus faibles / négatives en premier).',
         },
         periodMonth: {
           type: Type.STRING,
