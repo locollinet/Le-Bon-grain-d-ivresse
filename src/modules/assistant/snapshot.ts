@@ -12,7 +12,17 @@ import {
 } from '../../utils/wineMath';
 import type { AssistantToolContext } from './tools';
 
-export const MAX_SNAPSHOT_CHARS = 240_000;
+export const MAX_SNAPSHOT_CHARS = 120_000;
+
+const COLOR_CODE: Record<string, string> = {
+  Rouge: 'R',
+  Blanc: 'B',
+  'Rosé': 'Ro',
+  Effervescent: 'E',
+  Orange: 'O',
+  'Jaune / Oxydatif': 'J',
+  'Doux / Liquoreux': 'D',
+};
 
 const FRENCH_REGION_KEYWORDS = [
   'france',
@@ -399,45 +409,78 @@ export function buildAssistantSnapshot(ctx: AssistantToolContext): string {
     ...formatAxisTable('PNL PAR CERTIFICATION', byCertification, 15),
   ].join('\n');
 
-  // --- 3. Catalogue & Stock complet (396+ cuvées) ---
-  const catalogLines = [
-    `## CATALOGUE & STOCK COMPLET (${stockRows.length} cuvees)`,
-    'id\tdomaine\tcuvee\tpays\tregion\tappellation\tmillesime\tcouleur\tformat\tcertif\tapogee\tcanal\tvente\texwHT\tttc\tbenchTTC\tvsBench%\tmargeEUR\tmarge%\tcave\tcmdDom\tresCli\tdispo\tcapHT\tavance\tpublic',
-  ];
+  // --- 3. Catalogue & Stock complet (format compact groupé par domaine, sans perte) ---
+  const domainGroups = new Map<
+    string,
+    { headerBase: string; rows: Array<(typeof stockRows)[number]>; venteCounts: Map<string, number> }
+  >();
   for (const row of stockRows) {
     const c = row.catalog;
-    const econ = computeBottleEconomics(c, ctx.settings);
     const country = inferWineCountry(c.region, c.appellation);
-    catalogLines.push(
-      [
-        cell(c.id),
-        cell(c.domaine),
-        cell(c.cuvee),
-        cell(country),
-        cell(c.region),
-        cell(c.appellation ?? ''),
-        cell(c.millesime ?? ''),
-        cell(c.color),
-        cell(c.format ?? ''),
-        cell(c.certification ?? ''),
-        cell(c.apogee ?? ''),
-        cell(c.canal ?? 'Standard'),
-        cell(c.vente),
-        num(c.tarifAchatHT),
-        num(c.prixLbgTTC),
-        c.benchTTC !== null ? num(c.benchTTC) : '',
-        econ.vsBenchPct !== null ? num(econ.vsBenchPct, 1) : '',
-        num(econ.margeEuro),
-        num(econ.margePct, 1),
-        row.physiqueCave,
-        row.enCommandeFournisseur,
-        row.reserveClients,
-        row.disponibleVente,
-        num(row.capitalImmobiliseHT),
-        row.hasAdvanceStock ? '1' : '0',
-        c.dispoPublic ? '1' : '0',
-      ].join('\t')
-    );
+    const headerBase = `${cell(c.domaine)}|${cell(country)}|${cell(c.region)}`;
+    let grp = domainGroups.get(headerBase);
+    if (!grp) {
+      grp = { headerBase, rows: [], venteCounts: new Map() };
+      domainGroups.set(headerBase, grp);
+    }
+    grp.rows.push(row);
+    const v = cell(c.vente);
+    grp.venteCounts.set(v, (grp.venteCounts.get(v) ?? 0) + 1);
+  }
+
+  const catalogLines = [
+    `## CATALOGUE & STOCK COMPLET (${stockRows.length} cuvees, groupe par >Domaine|Pays|Region|Vente)`,
+    '# cuvee|coul(R/B/Ro/E/O/J/D)|[app:...]|[mil:...]|[fmt!=75cl]|[certif]|[ap:...]|[canal!=Standard]|[v:vente]|exw/ttc[b:bench(vs%)]|m:eur(pct%)|[c/cd/r/d/cap/av]|[priv]',
+  ];
+  for (const grp of domainGroups.values()) {
+    let primaryVente = '';
+    let topCount = -1;
+    for (const [v, count] of grp.venteCounts.entries()) {
+      if (count > topCount) {
+        topCount = count;
+        primaryVente = v;
+      }
+    }
+    catalogLines.push(`>${grp.headerBase}|${primaryVente}`);
+
+    for (const row of grp.rows) {
+      const c = row.catalog;
+      const econ = computeBottleEconomics(c, ctx.settings);
+      const colorCode = COLOR_CODE[c.color] ?? cell(c.color);
+      const parts: string[] = [cell(c.cuvee), colorCode];
+
+      if (c.appellation) parts.push(`app:${cell(c.appellation)}`);
+      if (c.millesime && !c.cuvee.includes(String(c.millesime))) {
+        parts.push(`mil:${cell(c.millesime)}`);
+      }
+      const fmtNorm = c.format?.replace(/\s+/g, '').toLowerCase() ?? '';
+      if (c.format && fmtNorm !== '75cl') parts.push(cell(c.format));
+      if (c.certification) parts.push(cell(c.certification));
+      if (c.apogee) parts.push(`ap:${cell(c.apogee)}`);
+      if (c.canal && c.canal !== 'Standard') parts.push(cell(c.canal));
+      const rowVente = cell(c.vente);
+      if (rowVente && rowVente !== primaryVente) parts.push(`v:${rowVente}`);
+
+      const benchStr =
+        c.benchTTC !== null
+          ? `b${num(c.benchTTC)}${econ.vsBenchPct !== null ? `(${num(econ.vsBenchPct, 1)}%)` : ''}`
+          : '';
+      parts.push(`${num(c.tarifAchatHT)}/${num(c.prixLbgTTC)}${benchStr}`);
+      parts.push(`m${num(econ.margeEuro)}(${num(econ.margePct, 1)}%)`);
+
+      const stockTokens: string[] = [];
+      if (row.physiqueCave !== 0) stockTokens.push(`c${row.physiqueCave}`);
+      if (row.enCommandeFournisseur !== 0) stockTokens.push(`cd${row.enCommandeFournisseur}`);
+      if (row.reserveClients !== 0) stockTokens.push(`r${row.reserveClients}`);
+      if (row.disponibleVente !== 0) stockTokens.push(`d${row.disponibleVente}`);
+      if (row.capitalImmobiliseHT !== 0) stockTokens.push(`cap${num(row.capitalImmobiliseHT)}`);
+      if (row.hasAdvanceStock) stockTokens.push('av');
+      if (stockTokens.length > 0) parts.push(stockTokens.join(','));
+
+      if (!c.dispoPublic) parts.push('priv');
+
+      catalogLines.push(parts.join('|'));
+    }
   }
   const catalogSection = catalogLines.join('\n');
 
@@ -535,10 +578,7 @@ export function buildAssistantSnapshot(ctx: AssistantToolContext): string {
     }
   }
 
-  const clientLines = [
-    `## CLIENTS & CRM (${customers.length})`,
-    'client\tsegment\tcmds\tbtl\tcaTTC\tmargeEUR\tmarge%\tduTTC\tpretes\tattente\tderniereDate\tjoursInactif\tdomainesFavoris',
-  ];
+  const customerRows: string[] = [];
   const readyPickupLines: string[] = [];
 
   customers.forEach((c, idx) => {
@@ -555,7 +595,7 @@ export function buildAssistantSnapshot(ctx: AssistantToolContext): string {
       }
     }
 
-    clientLines.push(
+    customerRows.push(
       [
         cell(labelWithCompany),
         cell(c.customerType),
@@ -585,15 +625,25 @@ export function buildAssistantSnapshot(ctx: AssistantToolContext): string {
     }
   });
 
-  if (readyPickupLines.length > 0) {
-    clientLines.push(
-      '',
-      `## BOUTEILLES PRETES EN CAVE A REMETTRE (${readyPickupLines.length} lignes)`,
-      'client\tcuvee\tqte\tvente',
-      ...readyPickupLines.slice(0, 150)
-    );
-  }
-  const clientsSection = clientLines.join('\n');
+  const buildClientsSection = (maxClients: number): string => {
+    const slice = customerRows.slice(0, maxClients);
+    const lines = [
+      slice.length < customers.length
+        ? `## CLIENTS & CRM (${slice.length} principaux sur ${customers.length})`
+        : `## CLIENTS & CRM (${customers.length})`,
+      'client\tsegment\tcmds\tbtl\tcaTTC\tmargeEUR\tmarge%\tduTTC\tpretes\tattente\tderniereDate\tjoursInactif\tdomainesFavoris',
+      ...slice,
+    ];
+    if (readyPickupLines.length > 0) {
+      lines.push(
+        '',
+        `## BOUTEILLES PRETES EN CAVE A REMETTRE (${readyPickupLines.length} lignes)`,
+        'client\tcuvee\tqte\tvente',
+        ...readyPickupLines.slice(0, 150)
+      );
+    }
+    return lines.join('\n');
+  };
 
   // --- 6. Campagnes, Lots fournisseurs actifs/non payés, Charges, Factures, Ajustements ---
   const opsLines: string[] = [];
@@ -712,7 +762,7 @@ export function buildAssistantSnapshot(ctx: AssistantToolContext): string {
     const slice = sortedOrders.slice(0, maxOrders);
     const lines = [
       `## COMMANDES DETAILLEES (${slice.length} plus recentes sur ${sortedOrders.length} ; bilans & fiches clients 100% complets)`,
-      'date\tref\tvente\tclient\tcatalogId\tqte\tpuTTC\tstatut\tsource\tpaye\tfacture',
+      'date\tref\tvente\tclient\tcuvee\tqte\tpuTTC\tstatut\tsource\tpaye\tfacture',
     ];
     for (const o of slice) {
       const cKey = resolveCustomerKey(o, nameToEmail, aliasToKey);
@@ -727,7 +777,7 @@ export function buildAssistantSnapshot(ctx: AssistantToolContext): string {
           cell(o.refCommande),
           cell(o.vente),
           cell(clientLabel),
-          cell(o.catalogId),
+          cell(o.produitLabel),
           o.qte,
           num(o.prixUnitaireTTC),
           cell(o.statut),
@@ -740,24 +790,34 @@ export function buildAssistantSnapshot(ctx: AssistantToolContext): string {
     return lines.join('\n');
   };
 
-  const baseHead = [
+  for (const clientLimit of [customers.length, 300, 100, 30]) {
+    const baseHead = [
+      summarySection,
+      catalogSection,
+      domainsSection,
+      buildClientsSection(clientLimit),
+      opsSection,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    for (const orderLimit of [200, 100, 50, 0]) {
+      const candidate = `${baseHead}\n\n${buildOrdersSection(orderLimit)}`;
+      if (candidate.length <= MAX_SNAPSHOT_CHARS) {
+        return candidate;
+      }
+    }
+  }
+
+  // Ultime garde-fou si catalogue géant : tronquer proprement sous MAX_SNAPSHOT_CHARS
+  const minimalHead = [
     summarySection,
     catalogSection,
     domainsSection,
-    clientsSection,
+    buildClientsSection(20),
     opsSection,
   ]
     .filter(Boolean)
     .join('\n\n');
-
-  for (const limit of [500, 250, 100, 0]) {
-    const candidate = `${baseHead}\n\n${buildOrdersSection(limit)}`;
-    if (candidate.length <= MAX_SNAPSHOT_CHARS) {
-      return candidate;
-    }
-  }
-
-  // Ultime garde-fou si catalogue/clients géants : tronquer proprement sous MAX_SNAPSHOT_CHARS
-  const minimal = `${baseHead}\n\n${buildOrdersSection(0)}`;
-  return minimal.slice(0, MAX_SNAPSHOT_CHARS);
+  return `${minimalHead}\n\n${buildOrdersSection(0)}`.slice(0, MAX_SNAPSHOT_CHARS);
 }

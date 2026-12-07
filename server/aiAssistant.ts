@@ -186,10 +186,25 @@ function formatGeminiErrorResponse(err: unknown): { status: number; message: str
     };
   }
   if (status === 429 || lower.includes('resource_exhausted')) {
+    const delayMatch = raw.match(/retry in\s+(\d+(?:\.\d+)?)\s*s/i);
+    const delaySuffix = delayMatch
+      ? ` Réessayez dans ~${Math.ceil(Number(delayMatch[1]))} s.`
+      : ' Patientez un instant avant de réessayer.';
+
+    let detail = 'Limite de requêtes Gemini atteinte temporairement.';
+    if (
+      lower.includes('perday') ||
+      lower.includes('per_day') ||
+      lower.includes('daily')
+    ) {
+      detail = 'Quota journalier de la clé API Gemini atteint.';
+    } else if (lower.includes('input_token') || lower.includes('tpm')) {
+      detail = 'Quota tokens/minute de la clé API Gemini dépassé.';
+    }
+
     return {
       status: 429,
-      message:
-        "Limite de requêtes Gemini atteinte temporairement. Patientez un instant avant de réessayer.",
+      message: `${detail}${delaySuffix}`,
       raw,
     };
   }
@@ -242,9 +257,9 @@ Vocabulaire métier de l'application :
     return `${commonHeader}
 
 Mode d'analyse directe activé :
-1. Tu disposes ci-dessous de l'INTÉGRALITÉ de la base métier temps réel au format TSV (catalogue complet avec pays, régions, appellations, millésimes, couleurs, formats, certifications, apogées, prix, marges, stocks, domaines/francos/dettes, clients/inactivité, campagnes, lots, charges, factures, commandes et bilans P&L/TVA/trésorerie pré-calculés).
+1. Tu disposes ci-dessous de l'INTÉGRALITÉ de la base métier temps réel en format compact (bilans P&L/TVA/trésorerie pré-calculés, catalogue complet groupé par >Domaine|Pays|Region|Vente avec couleurs R/B/Ro/E/O/J/D, appellations, millésimes, formats, certifications, apogées, prix EXW/TTC/benchmarks, marges et stocks c/cd/r/d/cap/av, domaines/francos/dettes, clients/inactivité, campagnes, lots, charges, factures et commandes récentes).
 2. Croise librement n'importe quel axe (ex. vins hors France, marges par couleur/format/canal, coffrets sur-mesure sur stock libre, clients inactifs, déficits vs franco de port, cash net réel) et réponds en UN SEUL TOUR sans outil supplémentaire dès que c'est de l'analyse, du conseil ou du croisement.
-3. Appuie-toi sur les totaux et lignes pré-calculés dans la base sans jamais inventer de cuvée, prix, client ou chiffre absent. Si un champ (ex. apogee) est vide pour une cuvée, indique-le franchement au lieu de deviner.
+3. Appuie-toi sur les totaux et lignes pré-calculés dans la base sans jamais inventer de cuvée, prix, client ou chiffre absent. Si un champ (ex. apogee) est absent pour une cuvée, indique-le franchement au lieu de deviner.
 4. N'appelle l'outil "prepare_operation" QUE lorsque l'utilisateur demande de :
    - préparer une saisie/opération (vente directe, cave perso, lot fournisseur, nouvelle cuvée, import HelloAsso, Facture IA, ouvrir un onglet),
    - générer un récapitulatif WhatsApp prêt à copier pour un client ("whatsapp_recap"),
@@ -252,7 +267,7 @@ Mode d'analyse directe activé :
 5. Si une question est hors du domaine du négoce en vin / de l'application, recadre poliment et brièvement en français.
 6. Style de réponse : réponds directement en Markdown propre, clair et lisible en 5 secondes (zéro bavardage d'intro ni de conclusion, **gras** sur les chiffres clés, puces courtes "- " ou tableau Markdown \`| ... |\` compact pour les classements/comparatifs).
 
-=== BASE MÉTIER TEMPS RÉEL (PRÉ-CALCULÉE, FORMAT TSV) ===
+=== BASE MÉTIER TEMPS RÉEL (PRÉ-CALCULÉE, FORMAT COMPACT) ===
 ${contextSnapshot}`;
   }
 
@@ -495,7 +510,6 @@ export function createAssistantRouter(): Router {
     const baseTimeoutMs = getAssistantTimeoutMs();
     const attempts: Array<{ model: string; status?: number; durationMs: number }> = [];
     let lastError: unknown = null;
-    let sawTransientError = false;
 
     const invokeModelAttempt = async (model: string, timeoutMs: number) => {
       const attemptStart = Date.now();
@@ -520,9 +534,6 @@ export function createAssistantRouter(): Router {
           durationMs: Date.now() - attemptStart,
         });
         lastError = err;
-        if (isTransientGeminiError(err)) {
-          sawTransientError = true;
-        }
         throw err;
       } finally {
         if (timeoutHandle !== undefined) {
@@ -623,7 +634,7 @@ export function createAssistantRouter(): Router {
       return res.json(payload);
     };
 
-    // Pass 1 : premier passage sur les modèles candidats (ou modèle verrouillé)
+    // Pass unique : 1 tentative max par modèle candidat (pas de rafale multi-pass sur quota TPM)
     for (let i = 0; i < candidates.length; i++) {
       const model = candidates[i];
       const hasFallbackCandidate = !isLockedOrFollowupRound && i < candidates.length - 1;
@@ -647,39 +658,6 @@ export function createAssistantRouter(): Router {
       } catch {
         if (isLockedOrFollowupRound) {
           break;
-        }
-      }
-    }
-
-    // Pass 2 : en cas de pic 503/réseau transitoire au tour 0, second passage espacé
-    if (
-      !isLockedOrFollowupRound &&
-      sawTransientError &&
-      candidates.length > 0 &&
-      Date.now() - startedAt < 25_000
-    ) {
-      const fallbackModel = candidates[candidates.length - 1];
-      await sleep(getRetryDelayMs(1_500));
-      try {
-        const retryResponse = await invokeModelAttempt(
-          fallbackModel,
-          Math.min(baseTimeoutMs, 25_000)
-        );
-        return respondWithModelOutput(fallbackModel, retryResponse);
-      } catch (pass2Err) {
-        if (
-          isTransientGeminiError(pass2Err) &&
-          candidates.length > 1 &&
-          Date.now() - startedAt < 25_000
-        ) {
-          const primaryModel = candidates[0];
-          await sleep(getRetryDelayMs(2_500));
-          try {
-            const primaryRetry = await invokeModelAttempt(primaryModel, baseTimeoutMs);
-            return respondWithModelOutput(primaryModel, primaryRetry);
-          } catch {
-            // Erreur finale gérée ci-dessous
-          }
         }
       }
     }

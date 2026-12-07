@@ -869,7 +869,7 @@ test('buildAssistantSnapshot includes foreign countries, precomputed P&L/TVA/cas
   assert.equal(inferWineCountry('Bourgogne / Chablis'), 'France');
 
   const fullSnap = buildAssistantSnapshot(buildSeedContext());
-  assert.ok(fullSnap.length < 150_000, `Unexpectedly large seed snapshot: ${fullSnap.length}`);
+  assert.ok(fullSnap.length < 50_000, `Unexpectedly large seed snapshot: ${fullSnap.length}`);
   assert.ok(fullSnap.includes('Italie'));
   assert.ok(fullSnap.includes('Espagne'));
   assert.ok(fullSnap.includes('PNL PAR PAYS / REGION'));
@@ -1008,11 +1008,11 @@ test('Express /api/ai/assistant injects contextSnapshot in systemInstruction wit
   });
 });
 
-test('Express /api/ai/assistant returns HTTP 200 error envelope on 503 overload and recovers via Pass-2 retry', async () => {
+test('Express /api/ai/assistant returns HTTP 200 error envelope on 503/429 without multi-pass burst and falls back cleanly', async () => {
   const prevTimeout = process.env.GEMINI_ASSISTANT_TIMEOUT_MS;
   process.env.GEMINI_ASSISTANT_TIMEOUT_MS = '1500';
   try {
-    // 1. All attempts fail with 503 UNAVAILABLE -> HTTP 200 { kind: 'error', status: 503, retryable: true }
+    // 1. Both models fail with 503 -> HTTP 200 { kind: 'error', status: 503, retryable: true }, strictly 2 attempts max
     await withTestServer(async (baseUrl) => {
       const seenModels: string[] = [];
       setAiClientFactory(() => ({
@@ -1045,26 +1045,21 @@ test('Express /api/ai/assistant returns HTTP 200 error envelope on 503 overload 
       assert.equal(data.status, 503);
       assert.equal(data.retryable, true);
       assert.ok(data.error.includes('temporairement très sollicité'));
-      assert.deepEqual(seenModels, [
-        'gemini-4-hydrogen',
-        'gemini-3.1-flash-lite',
-        'gemini-3.1-flash-lite',
-        'gemini-4-hydrogen',
-      ]);
+      assert.deepEqual(seenModels, ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']);
     });
 
-    // 2. Pass-1 fails on both models with 503, Pass-2 recovers on gemini-3.1-flash-lite
+    // 2. Primary model hits 429/503 -> immediate single fallback to gemini-3.1-flash-lite succeeds
     await withTestServer(async (baseUrl) => {
       const seenModels: string[] = [];
       setAiClientFactory(() => ({
         models: {
           async generateContent(params) {
             seenModels.push(params.model);
-            if (seenModels.length <= 2) {
+            if (seenModels.length === 1) {
               const err = new Error(
-                '{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}'
+                '{"error":{"code":429,"message":"Quota exceeded for input_token_count per minute.","status":"RESOURCE_EXHAUSTED"}}'
               ) as Error & { status?: number };
-              err.status = 503;
+              err.status = 429;
               throw err;
             }
             return {
@@ -1078,7 +1073,7 @@ test('Express /api/ai/assistant returns HTTP 200 error envelope on 503 overload 
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          questionId: 'q-503-recover',
+          questionId: 'q-429-fallback',
           history: [{ role: 'user', parts: [{ text: 'Tu sais qui je suis ?' }] }],
           allowedTools: ['prepare_operation'],
           scope: { activeTab: 'dashboard', anonymizeClients: false, userLabel: 'Romain' },
@@ -1090,11 +1085,44 @@ test('Express /api/ai/assistant returns HTTP 200 error envelope on 503 overload 
       assert.equal(data.kind, 'answer');
       assert.equal(data.model, 'gemini-3.1-flash-lite');
       assert.ok(data.answer.text.includes('Romain Becker'));
-      assert.deepEqual(seenModels, [
-        'gemini-4-hydrogen',
-        'gemini-3.1-flash-lite',
-        'gemini-3.1-flash-lite',
-      ]);
+      assert.deepEqual(seenModels, ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']);
+    });
+
+    // 3. Both models return 429 RESOURCE_EXHAUSTED with retry delay -> HTTP 200 error envelope surfaces exact delay & quota type
+    await withTestServer(async (baseUrl) => {
+      const seenModels: string[] = [];
+      setAiClientFactory(() => ({
+        models: {
+          async generateContent(params) {
+            seenModels.push(params.model);
+            const err = new Error(
+              '{"error":{"code":429,"message":"Quota exceeded for quota metric input_token_count (TPM). Please retry in 35s.","status":"RESOURCE_EXHAUSTED"}}'
+            ) as Error & { status?: number };
+            err.status = 429;
+            throw err;
+          },
+        },
+      }));
+
+      const res = await fetch(`${baseUrl}/api/ai/assistant`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          questionId: 'q-429-delay',
+          history: [{ role: 'user', parts: [{ text: 'Tu sais qui je suis ?' }] }],
+          allowedTools: ['prepare_operation'],
+          scope: { activeTab: 'dashboard', anonymizeClients: false, userLabel: 'Romain' },
+        }),
+      });
+
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as any;
+      assert.equal(data.kind, 'error');
+      assert.equal(data.status, 429);
+      assert.equal(data.retryable, true);
+      assert.ok(data.error.includes('tokens/minute'));
+      assert.ok(data.error.includes('35 s'));
+      assert.deepEqual(seenModels, ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']);
     });
   } finally {
     if (prevTimeout === undefined) {
