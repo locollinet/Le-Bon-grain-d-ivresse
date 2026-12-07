@@ -84,6 +84,8 @@ async function startServer() {
         middlewareMode: true,
         hmr: false,
         ws: { server: httpServer },
+        watch: process.env.DISABLE_HMR === 'true' ? null : {},
+        allowedHosts: true,
       },
       appType: 'spa',
     });
@@ -106,5 +108,8 @@ const isDirectEntry =
   path.resolve(process.argv[1]) === path.resolve(__filename);
 
 if (isDirectEntry) {
-  startServer();
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
 }
