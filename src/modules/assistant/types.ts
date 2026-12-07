@@ -162,6 +162,7 @@ export interface AssistantRequestBody {
   history: AssistantContent[];
   allowedTools: AssistantToolName[];
   scope: AssistantScope;
+  contextSnapshot?: string;
   lockedModel?: string;
   toolRound?: number;
 }
@@ -184,6 +185,7 @@ export interface ChatMessage {
   questionId?: string;
   vote?: 'up' | 'down';
   mode?: 'gemini' | 'offline';
+  usedSnapshot?: boolean;
   error?: boolean;
   retryPrompt?: string;
 }

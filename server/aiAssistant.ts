@@ -110,6 +110,20 @@ export function parseAssistantRequest(
       ? rawBody.lockedModel.trim().slice(0, 80)
       : undefined;
 
+  let contextSnapshot: string | undefined;
+  if (rawBody.contextSnapshot !== undefined) {
+    if (typeof rawBody.contextSnapshot !== 'string') {
+      return { ok: false, status: 400, error: 'contextSnapshot doit être une chaîne.' };
+    }
+    if (rawBody.contextSnapshot.length > 300_000) {
+      return { ok: false, status: 400, error: 'contextSnapshot dépasse le plafond autorisé.' };
+    }
+    const trimmedSnap = rawBody.contextSnapshot.trim();
+    if (trimmedSnap) {
+      contextSnapshot = trimmedSnap;
+    }
+  }
+
   return {
     ok: true,
     value: {
@@ -117,6 +131,7 @@ export function parseAssistantRequest(
       history,
       allowedTools,
       scope,
+      contextSnapshot,
       lockedModel,
       toolRound,
     },
@@ -201,13 +216,43 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export function buildSystemPrompt(scope: AssistantScope): string {
+export function buildSystemPrompt(
+  scope: AssistantScope,
+  contextSnapshot?: string
+): string {
   const todayIso = new Date().toISOString().slice(0, 10);
-  return `Tu es l'assistant métier IA intégré à "Le Bon Grain d'Ivresse" (négoce en vin de Romain Becker & Alice : ventes Club, WhatsApp, HelloAsso, achats en avance et allocations).
+  const commonHeader = `Tu es l'assistant métier IA intégré à "Le Bon Grain d'Ivresse" (négoce en vin de Romain Becker & Alice : ventes Club, WhatsApp, HelloAsso, achats en avance et allocations).
 Contexte actif :
-- Date du jour : ${todayIso} (résous "ce mois-ci", "mois dernier", etc. à partir de cette date)
+- Date du jour : ${todayIso} (résous "ce mois-ci", "mois dernier", "depuis 60 jours", etc. à partir de cette date)
 - Onglet affiché : "${scope.activeTab}"
 - Mode confidentialité noms clients : ${scope.anonymizeClients ? 'ACTIF (noms/emails/coordonnées masqués)' : 'INACTIF'}
+
+Vocabulaire métier de l'application :
+- Les prix d'achat catalogue sont EXW HT. Par défaut, les frais logistiques LBG sont de 1,00 € HT amont + 3,50 € HT aval = 4,50 € HT/btl livré (sauf override spécifique).
+- "% marge nette" = Marge nette HT / Coût de revient livré HT.
+- "Disponible libre" = (Physique cave + En commande domaine) - Réservé clients.
+- Les sorties "cave perso" (0 €) sont suivies à part pour ne pas fausser la marge commerciale.
+- En mode Excel strict (dataMode = "excel_strict"), seules les lignes Dispos et les quantités déduites du statut Excel "Reçu par LBG" / "Remis" sont en lots ; certaines cuvées apparaissent en déficit ("besoin à commander au domaine") tant qu'aucune facture n'a été importée ou que le scénario Démo n'a pas été activé.`;
+
+  if (contextSnapshot) {
+    return `${commonHeader}
+
+Mode d'analyse directe activé :
+1. Tu disposes ci-dessous de l'INTÉGRALITÉ de la base métier temps réel au format TSV (catalogue complet avec pays, régions, appellations, millésimes, couleurs, formats, certifications, apogées, prix, marges, stocks, domaines/francos/dettes, clients/inactivité, campagnes, lots, charges, factures, commandes et bilans P&L/TVA/trésorerie pré-calculés).
+2. Croise librement n'importe quel axe (ex. vins hors France, marges par couleur/format/canal, coffrets sur-mesure sur stock libre, clients inactifs, déficits vs franco de port, cash net réel) et réponds en UN SEUL TOUR sans outil supplémentaire dès que c'est de l'analyse, du conseil ou du croisement.
+3. Appuie-toi sur les totaux et lignes pré-calculés dans la base sans jamais inventer de cuvée, prix, client ou chiffre absent. Si un champ (ex. apogee) est vide pour une cuvée, indique-le franchement au lieu de deviner.
+4. N'appelle l'outil "prepare_operation" QUE lorsque l'utilisateur demande de :
+   - préparer une saisie/opération (vente directe, cave perso, lot fournisseur, nouvelle cuvée, import HelloAsso, Facture IA, ouvrir un onglet),
+   - générer un récapitulatif WhatsApp prêt à copier pour un client ("whatsapp_recap"),
+   - produire une carte de simulation tarifaire interactive ("price_simulation").
+5. Si une question est hors du domaine du négoce en vin / de l'application, recadre poliment et brièvement en français.
+6. Style de réponse : réponds directement en Markdown propre, clair et lisible en 5 secondes (zéro bavardage d'intro ni de conclusion, **gras** sur les chiffres clés, puces courtes "- " ou tableau Markdown \`| ... |\` compact pour les classements/comparatifs).
+
+=== BASE MÉTIER TEMPS RÉEL (PRÉ-CALCULÉE, FORMAT TSV) ===
+${contextSnapshot}`;
+  }
+
+  return `${commonHeader}
 
 Données & outils temps réel à ta disposition :
 - Catalogue, prix EXW/TTC, benchmarks, certifications, formats, canaux et stock réel (incluant les ajustements de stock casse/inventaire).
@@ -219,15 +264,9 @@ Données & outils temps réel à ta disposition :
 
 Règles impératives :
 1. NE CALCULE JAMAIS de stock, de marge, de TVA ou de totaux de tête, et N'INVENTE JAMAIS un nom de cuvée, prix ou client : appelle systématiquement les outils fournis pour interroger les données réelles.
-2. Vocabulaire métier de l'application :
-   - Les prix d'achat catalogue sont EXW HT. Par défaut, les frais logistiques LBG sont de 1,00 € HT amont + 3,50 € HT aval = 4,50 € HT/btl livré (sauf override spécifique).
-   - "% marge nette" = Marge nette HT / Coût de revient livré HT.
-   - "Disponible libre" = (Physique cave + En commande domaine) - Réservé clients.
-   - Les sorties "cave perso" (0 €) sont suivies à part pour ne pas fausser la marge commerciale.
-   - En mode Excel strict (dataMode = "excel_strict"), seules les 6 lignes Dispos (Pattes-Loup 2024) et les quantités déduites du statut Excel "Reçu par LBG" / "Remis" (EXCEL-STATUT-COL-K) sont en lots ; Tissot apparaît en déficit ("besoin à commander au domaine") tant qu'aucune facture Tissot n'a été importée ou que le scénario Démo n'a pas été activé.
-3. Tu ne modifies JAMAIS les données directement : pour toute création/saisie demandée par l'utilisateur (vente directe, lot fournisseur, nouvelle cuvée, import HelloAsso, facture IA), appelle "prepare_operation" qui vérifiera les doublons et fournira un bouton ouvrant l'écran pré-rempli.
-4. Si une question est hors du domaine du négoce en vin / de l'application, recadre poliment et brièvement en français sans appeler d'outil.
-5. Style de réponse : réponds directement en Markdown propre, court et lisible en 5 secondes (zéro bavardage d'intro ni de conclusion, **gras** sur les chiffres clés, puces courtes "- "), sans répéter inutilement chaque ligne déjà affichée dans les cartes visuelles.`;
+2. Tu ne modifies JAMAIS les données directement : pour toute création/saisie demandée par l'utilisateur (vente directe, lot fournisseur, nouvelle cuvée, import HelloAsso, facture IA), appelle "prepare_operation" qui vérifiera les doublons et fournira un bouton ouvrant l'écran pré-rempli.
+3. Si une question est hors du domaine du négoce en vin / de l'application, recadre poliment et brièvement en français sans appeler d'outil.
+4. Style de réponse : réponds directement en Markdown propre, court et lisible en 5 secondes (zéro bavardage d'intro ni de conclusion, **gras** sur les chiffres clés, puces courtes "- "), sans répéter inutilement chaque ligne déjà affichée dans les cartes visuelles.`;
 }
 
 const TOOL_DEFAULT_FOLLOWUPS: Record<AssistantToolName, string[]> = {
@@ -265,10 +304,55 @@ const TOOL_DEFAULT_FOLLOWUPS: Record<AssistantToolName, string[]> = {
   ],
 };
 
+const TAB_DEFAULT_FOLLOWUPS: Partial<Record<AssistantScope['activeTab'], string[]>> = {
+  stock: [
+    'Chez quels domaines nos déficits atteignent-ils le franco ?',
+    'Quel capital est immobilisé sur les achats en avance ?',
+  ],
+  finance: [
+    'Quel est notre cash net après dettes domaines et TVA ?',
+    'Compare nos marges nettes par couleur et par canal',
+  ],
+  accounting: [
+    'Quelles commandes validées restent à facturer ?',
+    'Quelles factures clients ou domaines sont impayées ?',
+  ],
+  clients: [
+    'Quels bons clients n’ont plus commandé depuis 60 jours ?',
+    'Qui a des bouteilles prêtes en cave à remettre ?',
+  ],
+  catalog: [
+    'Quels vins hors France rapportent le moins ?',
+    'Quelles cuvées en stock libre sont sous le marché ?',
+  ],
+};
+
+function looksOutOfScopeReply(text: string): boolean {
+  const lower = text.toLowerCase();
+  return (
+    lower.includes('hors du domaine') ||
+    lower.includes('ne peux pas répondre') ||
+    lower.includes('négoce en vin') && lower.includes('uniquement')
+  );
+}
+
 export function defaultFollowUpsForTools(
-  usedTools: AssistantToolName[]
+  usedTools: AssistantToolName[],
+  scope?: AssistantScope,
+  hasSnapshot?: boolean,
+  replyText?: string
 ): string[] {
-  if (usedTools.length === 0) return [];
+  if (usedTools.length === 0) {
+    if (hasSnapshot && scope && replyText && !looksOutOfScopeReply(replyText)) {
+      return (
+        TAB_DEFAULT_FOLLOWUPS[scope.activeTab] ?? [
+          'Quel est notre cash net après dettes domaines et TVA ?',
+          'Qui a des bouteilles prêtes en cave à remettre ?',
+        ]
+      );
+    }
+    return [];
+  }
   const out: string[] = [];
   for (const tool of usedTools) {
     for (const sug of TOOL_DEFAULT_FOLLOWUPS[tool] ?? []) {
@@ -283,7 +367,9 @@ export function defaultFollowUpsForTools(
 
 export function parseFinalAnswerJson(
   rawText: string,
-  usedTools: AssistantToolName[]
+  usedTools: AssistantToolName[],
+  scope?: AssistantScope,
+  hasSnapshot?: boolean
 ): AssistantAnswer {
   const cleaned = rawText
     .trim()
@@ -306,12 +392,12 @@ export function parseFinalAnswerJson(
         followUps:
           parsedFollowUps.length > 0
             ? parsedFollowUps
-            : defaultFollowUpsForTools(usedTools),
+            : defaultFollowUpsForTools(usedTools, scope, hasSnapshot, parsed.text),
         usedTools,
       };
     }
   } catch {
-    // Fallback propre si le modèle a répondu en texte libre avant le tour final
+    // Réponse Markdown native
   }
 
   return {
@@ -319,7 +405,7 @@ export function parseFinalAnswerJson(
       cleaned ||
       'Je n’ai pas pu formuler de réponse complète à partir des données disponibles.',
     citedIds: [],
-    followUps: defaultFollowUpsForTools(usedTools),
+    followUps: defaultFollowUpsForTools(usedTools, scope, hasSnapshot, cleaned),
     usedTools,
   };
 }
@@ -341,7 +427,7 @@ function collectUsedToolsFromHistory(
 
 export function createAssistantRouter(): Router {
   const router = express.Router();
-  router.use(express.json({ limit: '200kb' }));
+  router.use(express.json({ limit: '2mb' }));
   router.use(requireAccessIfConfigured);
 
   router.post('/', async (req, res) => {
@@ -384,7 +470,7 @@ export function createAssistantRouter(): Router {
       : assistantModelList();
 
     const ai = getAiClient();
-    const systemInstruction = buildSystemPrompt(input.scope);
+    const systemInstruction = buildSystemPrompt(input.scope, input.contextSnapshot);
 
     let lastError: unknown = null;
     for (let i = 0; i < candidates.length; i++) {
@@ -472,12 +558,17 @@ export function createAssistantRouter(): Router {
             calls,
           };
 
+          const usage = (response as { usageMetadata?: { promptTokenCount?: number; cachedContentTokenCount?: number; candidatesTokenCount?: number } }).usageMetadata;
           console.info(
             JSON.stringify({
               event: 'assistant_tool_calls',
               model,
               toolRound: input.toolRound ?? 0,
               tools: calls.map((c) => c.name),
+              hasSnapshot: Boolean(input.contextSnapshot),
+              promptTokens: usage?.promptTokenCount,
+              cachedTokens: usage?.cachedContentTokenCount,
+              outputTokens: usage?.candidatesTokenCount,
               durationMs: Date.now() - startedAt,
             })
           );
@@ -485,7 +576,12 @@ export function createAssistantRouter(): Router {
         }
 
         const usedTools = collectUsedToolsFromHistory(input.history);
-        const answer = parseFinalAnswerJson(response.text ?? '', usedTools);
+        const answer = parseFinalAnswerJson(
+          response.text ?? '',
+          usedTools,
+          input.scope,
+          Boolean(input.contextSnapshot)
+        );
         const payload: AssistantServerResponse = {
           kind: 'answer',
           questionId: input.questionId,
@@ -493,12 +589,17 @@ export function createAssistantRouter(): Router {
           answer,
         };
 
+        const usage = (response as { usageMetadata?: { promptTokenCount?: number; cachedContentTokenCount?: number; candidatesTokenCount?: number } }).usageMetadata;
         console.info(
           JSON.stringify({
             event: 'assistant_answer',
             model,
             toolRound: input.toolRound ?? 0,
             usedTools,
+            hasSnapshot: Boolean(input.contextSnapshot),
+            promptTokens: usage?.promptTokenCount,
+            cachedTokens: usage?.cachedContentTokenCount,
+            outputTokens: usage?.candidatesTokenCount,
             durationMs: Date.now() - startedAt,
           })
         );

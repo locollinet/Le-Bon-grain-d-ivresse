@@ -293,7 +293,7 @@ export const TOOL_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: 'prepare_operation',
     description:
-      'Prépare une opération utilisateur sans jamais écrire en base directement : vérifie les doublons (client / cuvée) et le stock disponible, puis fournit un bouton ouvrant la modale existante pré-remplie (vente directe, sortie cave perso, achat fournisseur, nouvelle cuvée, import HelloAsso ou Facture IA) ou navigue vers un onglet filtré.',
+      'Prépare une opération utilisateur sans jamais écrire en base directement : vérifie les doublons (client / cuvée) et le stock disponible, puis fournit un bouton ouvrant la modale existante pré-remplie (vente directe, sortie cave perso, achat fournisseur, nouvelle cuvée, import HelloAsso, Facture IA), génère un message récapitulatif WhatsApp prêt à copier (whatsapp_recap), ou effectue une simulation tarifaire avant/après exacte (price_simulation).',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -306,9 +306,11 @@ export const TOOL_DECLARATIONS: FunctionDeclaration[] = [
             'new_catalog_item',
             'import_helloasso',
             'invoice_ai',
+            'whatsapp_recap',
+            'price_simulation',
             'navigate_tab',
           ],
-          description: 'Type d’opération ou d’écran à ouvrir pré-rempli.',
+          description: 'Type d’opération, simulation, message WhatsApp ou écran à ouvrir.',
         },
         cuveeQuery: {
           type: Type.STRING,
@@ -328,11 +330,11 @@ export const TOOL_DECLARATIONS: FunctionDeclaration[] = [
         },
         unitPriceTTC: {
           type: Type.NUMBER,
-          description: 'Prix unitaire TTC proposé pour une vente directe.',
+          description: 'Prix unitaire TTC proposé pour une vente directe ou simulé pour price_simulation.',
         },
         unitCostHT: {
           type: Type.NUMBER,
-          description: 'Coût unitaire HT (EXW) pour un lot fournisseur ou nouvelle cuvée.',
+          description: 'Coût unitaire HT (EXW) pour un lot fournisseur, nouvelle cuvée ou price_simulation.',
         },
         lotType: {
           type: Type.STRING,

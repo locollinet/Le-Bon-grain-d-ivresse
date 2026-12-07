@@ -1796,6 +1796,8 @@ interface PrepareOperationInput {
     | 'new_catalog_item'
     | 'import_helloasso'
     | 'invoice_ai'
+    | 'whatsapp_recap'
+    | 'price_simulation'
     | 'navigate_tab';
   cuveeQuery?: string;
   domaine?: string;
@@ -1846,6 +1848,136 @@ const prepareOperationTool: AssistantTool<PrepareOperationInput> = {
           vente: input.vente,
         } as AssistantAction,
         summary: `Ouverture de l’onglet ${tab}.`,
+      };
+    }
+
+    if (op === 'whatsapp_recap') {
+      if (ctx.settings.anonymizeClients) {
+        return {
+          operation: op,
+          anonymized: true,
+          whatsappDraft: null,
+          summary:
+            'Mode confidentialité actif : désactivez-le dans Paramètres pour générer un message nominatif client.',
+        };
+      }
+      const catalogMap = new Map(ctx.catalog.map((c) => [c.id, c]));
+      const customers = computeCustomerSummaries(
+        ctx.orders,
+        catalogMap,
+        ctx.settings,
+        ctx.customerProfiles ?? []
+      );
+      const needle = normalizeLoose(input.clientName ?? '');
+      const tokens = needle.split(/\s+/).filter(Boolean);
+      const target = needle
+        ? customers.find((c) => {
+            const full = normalizeLoose(`${c.prenom} ${c.nom} ${c.companyName ?? ''}`);
+            return full.includes(needle) || tokens.every((t) => full.includes(t));
+          }) ?? null
+        : null;
+
+      if (!target) {
+        return {
+          operation: op,
+          whatsappDraft: null,
+          summary: input.clientName
+            ? `Client « ${input.clientName} » introuvable dans les commandes.`
+            : 'Précisez le nom du client pour préparer le message WhatsApp.',
+        };
+      }
+
+      const readyLines = target.orders.filter((o) => o.statut === 'recu_lbg');
+      const waitingLines = target.orders.filter((o) => o.statut === 'attente_reception');
+      const lines: string[] = [
+        `Bonjour ${target.prenom || target.nom},`,
+        `Voici le point sur vos réservations Le Bon Grain d'Ivresse :`,
+        '',
+      ];
+      if (readyLines.length > 0) {
+        lines.push('Bouteilles reçues et prêtes à être remises :');
+        readyLines.forEach((o) =>
+          lines.push(`- ${o.qte}x ${o.produitLabel} (${o.vente})`)
+        );
+        lines.push('');
+      }
+      if (waitingLines.length > 0) {
+        lines.push('Bouteilles encore en attente de réception domaine :');
+        waitingLines.forEach((o) =>
+          lines.push(`- ${o.qte}x ${o.produitLabel} (${o.vente})`)
+        );
+        lines.push('');
+      }
+      if (target.resteAEncaisserTTC > 0) {
+        lines.push(`Reste à régler : ${formatEUR(target.resteAEncaisserTTC)} TTC.`);
+        lines.push('');
+      }
+      lines.push('À très vite,\nRomain — Le Bon Grain d’Ivresse');
+
+      const displayName = `${target.prenom} ${target.nom}`.trim();
+      const text = lines.join('\n');
+      return {
+        operation: op,
+        whatsappDraft: { clientDisplayName: displayName, text },
+        action: {
+          type: 'copy_text',
+          label: `Récap WhatsApp (${displayName})`,
+          text,
+        } as AssistantAction,
+      };
+    }
+
+    if (op === 'price_simulation') {
+      const needle = [input.domaine, input.cuveeQuery].filter(Boolean).join(' ').trim();
+      const matched = needle ? resolveCatalogMatches(ctx.catalog, needle)[0] ?? null : null;
+      if (!matched) {
+        return {
+          operation: op,
+          simulation: null,
+          summary: 'Cuvée introuvable au catalogue pour la simulation tarifaire.',
+        };
+      }
+      const before = computeBottleEconomics(matched, ctx.settings);
+      const targetTTC =
+        typeof input.unitPriceTTC === 'number' && input.unitPriceTTC > 0
+          ? input.unitPriceTTC
+          : matched.prixLbgTTC;
+      const targetBuyHT =
+        typeof input.unitCostHT === 'number' && input.unitCostHT >= 0
+          ? input.unitCostHT
+          : matched.tarifAchatHT;
+      const after = computeBottleEconomics(
+        matched,
+        ctx.settings,
+        targetTTC,
+        undefined,
+        targetBuyHT
+      );
+      return {
+        operation: op,
+        simulation: {
+          catalogId: matched.id,
+          domaine: matched.domaine,
+          cuvee: matched.cuvee,
+          benchTTC: matched.benchTTC,
+          benchSource: matched.benchSource,
+          before: {
+            prixTTC: before.prixTTC,
+            tarifAchatHT: matched.tarifAchatHT,
+            margeEuro: Number(before.margeEuro.toFixed(2)),
+            margePct: Number(before.margePct.toFixed(1)),
+            vsBenchPct:
+              before.vsBenchPct !== null ? Number(before.vsBenchPct.toFixed(1)) : null,
+          },
+          after: {
+            prixTTC: after.prixTTC,
+            tarifAchatHT: targetBuyHT,
+            margeEuro: Number(after.margeEuro.toFixed(2)),
+            margePct: Number(after.margePct.toFixed(1)),
+            vsBenchPct:
+              after.vsBenchPct !== null ? Number(after.vsBenchPct.toFixed(1)) : null,
+          },
+        },
       };
     }
 
@@ -2067,6 +2199,64 @@ const prepareOperationTool: AssistantTool<PrepareOperationInput> = {
           title: String(output.summary ?? 'Navigation'),
           actionLabel: 'Aller à l’écran',
           action,
+        },
+      ];
+    }
+
+    if (op === 'whatsapp_recap') {
+      const draft = output.whatsappDraft as {
+        clientDisplayName: string;
+        text: string;
+      } | null;
+      if (!draft) return [];
+      return [
+        {
+          id: 'card_whatsapp_draft',
+          title: `Message WhatsApp prêt pour ${draft.clientDisplayName}`,
+          subtitle: draft.text.split('\n').slice(0, 4).join(' · '),
+          actionLabel: 'Copier le message client',
+          action,
+        },
+      ];
+    }
+
+    if (op === 'price_simulation') {
+      const sim = output.simulation as Record<string, unknown> | null;
+      if (!sim) return [];
+      const before = sim.before as Record<string, number | null>;
+      const after = sim.after as Record<string, number | null>;
+      return [
+        {
+          id: 'card_price_simulation',
+          title: `Simulation tarif — ${sim.domaine} ${sim.cuvee}`,
+          subtitle: sim.benchTTC
+            ? `Benchmark ${sim.benchSource || 'caviste'} : ${formatEUR(Number(sim.benchTTC))}`
+            : undefined,
+          metrics: [
+            {
+              label: 'Marge avant',
+              value: `${formatEUR(Number(before.margeEuro ?? 0), true)} (${formatPct(Number(before.margePct ?? 0))})`,
+              tone: Number(before.margeEuro ?? 0) < 0 ? 'bad' : 'neutral',
+            },
+            {
+              label: 'Marge simulée',
+              value: `${formatEUR(Number(after.margeEuro ?? 0), true)} (${formatPct(Number(after.margePct ?? 0))})`,
+              tone: Number(after.margeEuro ?? 0) > 0 ? 'ok' : 'bad',
+            },
+            {
+              label: 'Écart marché',
+              value:
+                after.vsBenchPct !== null
+                  ? formatPct(Number(after.vsBenchPct), true)
+                  : '—',
+            },
+          ],
+          actionLabel: 'Ajuster dans Catalogue',
+          action: {
+            type: 'navigate',
+            tab: 'catalog',
+            search: String(sim.cuvee),
+          },
         },
       ];
     }

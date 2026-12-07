@@ -1,9 +1,9 @@
 import {
-  availableTools,
   sanitizeForPrivacy,
   TOOLS,
   type AssistantToolContext,
 } from './tools';
+import { buildAssistantSnapshot } from './snapshot';
 import type {
   AssistantAnswer,
   AssistantContent,
@@ -147,6 +147,7 @@ export interface AskAssistantResult {
   questionId: string;
   model: string;
   mode: 'gemini' | 'offline';
+  usedSnapshot: boolean;
   answer: AssistantAnswer;
   cards: ResultCard[];
   history: AssistantContent[];
@@ -168,7 +169,8 @@ export async function askAssistant(params: {
 }): Promise<AskAssistantResult> {
   const { question, ctx, onStep } = params;
   const questionId = generateQuestionId();
-  const allowedTools = availableTools(ctx);
+  const allowedTools: AssistantToolName[] = ['prepare_operation'];
+  const contextSnapshot = buildAssistantSnapshot(ctx);
 
   let workingHistory: AssistantContent[] = trimHistorySafely([
     ...params.history,
@@ -179,7 +181,7 @@ export async function askAssistant(params: {
   const collectedCards: ResultCard[] = [];
   const usedTools = new Set<AssistantToolName>();
 
-  onStep?.('Analyse de votre demande…');
+  onStep?.('Analyse de la base en direct…');
 
   for (let round = 0; round < MAX_CLIENT_ROUNDS; round++) {
     const reqBody: AssistantRequestBody = {
@@ -191,6 +193,7 @@ export async function askAssistant(params: {
         anonymizeClients: ctx.settings.anonymizeClients,
         userLabel: 'Romain Becker',
       },
+      contextSnapshot,
       lockedModel,
       toolRound: round,
     };
@@ -211,6 +214,7 @@ export async function askAssistant(params: {
         questionId,
         model: raw.model,
         mode: 'gemini',
+        usedSnapshot: true,
         answer: {
           ...raw.answer,
           usedTools: Array.from(usedTools),

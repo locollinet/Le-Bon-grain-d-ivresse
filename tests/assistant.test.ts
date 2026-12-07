@@ -45,6 +45,11 @@ import { ASSISTANT_TOOL_NAMES } from '../src/modules/assistant/types.ts';
 import { trimHistorySafely } from '../src/modules/assistant/client.ts';
 import { searchHelpArticles } from '../src/modules/assistant/helpContent.ts';
 import { runOfflineAssistantFallback } from '../src/modules/assistant/offlineFallback.ts';
+import {
+  buildAssistantSnapshot,
+  inferWineCountry,
+  MAX_SNAPSHOT_CHARS,
+} from '../src/modules/assistant/snapshot.ts';
 
 function buildSeedContext(overrides?: Partial<AssistantToolContext>): AssistantToolContext {
   return {
@@ -856,4 +861,149 @@ test('buildModelConfig sets MINIMAL on flash-lite, metadata declares microphone,
       process.env.GEMINI_ASSISTANT_TIMEOUT_MS = prevTimeout;
     }
   }
+});
+
+test('buildAssistantSnapshot includes foreign countries, precomputed P&L/TVA/cash and enforces strict privacy', () => {
+  assert.equal(inferWineCountry('Italie / Piémont'), 'Italie');
+  assert.equal(inferWineCountry('Espagne / Sierra de Gredos'), 'Espagne');
+  assert.equal(inferWineCountry('Bourgogne / Chablis'), 'France');
+
+  const fullSnap = buildAssistantSnapshot(buildSeedContext());
+  assert.ok(fullSnap.length < 150_000, `Unexpectedly large seed snapshot: ${fullSnap.length}`);
+  assert.ok(fullSnap.includes('Italie'));
+  assert.ok(fullSnap.includes('Espagne'));
+  assert.ok(fullSnap.includes('PNL PAR PAYS / REGION'));
+  assert.ok(fullSnap.includes('cash_net_estime='));
+  assert.ok(fullSnap.includes('joursInactif'));
+  // Raw emails must NEVER appear in snapshot even when anonymizeClients is false
+  assert.equal(fullSnap.includes('@yahoo.fr'), false);
+  assert.equal(fullSnap.includes('@gmail.com'), false);
+
+  const anonSnap = buildAssistantSnapshot(
+    buildSeedContext({
+      settings: { ...DEFAULT_SETTINGS, anonymizeClients: true },
+      domains: [
+        {
+          id: 'dom_test',
+          nom: 'Domaine Test',
+          region: 'Jura',
+          iban: 'FR761234567890',
+        },
+      ],
+      customerProfiles: [
+        {
+          id: 'cust_1',
+          customerType: 'pro',
+          nom: 'Piereschi',
+          prenom: 'Didier',
+          companyName: 'Maison Piereschi SARL',
+          siret: '12345678900012',
+          phone: '0611223344',
+          email: 'didierpiereschi@yahoo.fr',
+        },
+      ],
+    })
+  );
+  assert.equal(anonSnap.includes('Piereschi'), false);
+  assert.equal(anonSnap.includes('Pasquet'), false);
+  assert.equal(anonSnap.includes('FR761234567890'), false);
+  assert.equal(anonSnap.includes('12345678900012'), false);
+  assert.equal(anonSnap.includes('0611223344'), false);
+  assert.equal(anonSnap.includes('@'), false);
+});
+
+test('buildAssistantSnapshot stays under MAX_SNAPSHOT_CHARS even with 2000 synthetic orders', () => {
+  const manyOrders = Array.from({ length: 2000 }, (_, i) => ({
+    ...INITIAL_ORDERS[0],
+    id: `ord_stress_${i}`,
+    refCommande: `REF-STRESS-${i}`,
+    date: `2026-${String((i % 12) + 1).padStart(2, '0')}-${String((i % 28) + 1).padStart(2, '0')}`,
+    nomClient: `Client${i}`,
+    prenomClient: 'Test',
+    emailClient: `client${i}@example.com`,
+  }));
+
+  const snap = buildAssistantSnapshot(buildSeedContext({ orders: manyOrders }));
+  assert.ok(snap.length <= MAX_SNAPSHOT_CHARS);
+  assert.ok(snap.includes('COMMANDES DETAILLEES'));
+  assert.ok(snap.includes('bilans & fiches clients 100% complets'));
+});
+
+test('prepare_operation supports whatsapp_recap and price_simulation', async () => {
+  const ctx = buildSeedContext();
+  const waOut = await TOOLS.prepare_operation.run(ctx, {
+    operation: 'whatsapp_recap',
+    clientName: 'Didier Piereschi',
+  });
+  assert.ok((waOut.whatsappDraft as any)?.text.includes('Didier'));
+  const waCards = TOOLS.prepare_operation.toCards(waOut, ctx);
+  assert.equal(waCards[0]?.action?.type, 'copy_text');
+
+  // Privacy guard blocks nominative WhatsApp draft when anonymized
+  const anonWa = await TOOLS.prepare_operation.run(
+    buildSeedContext({ settings: { ...DEFAULT_SETTINGS, anonymizeClients: true } }),
+    { operation: 'whatsapp_recap', clientName: 'Didier Piereschi' }
+  );
+  assert.equal(anonWa.whatsappDraft, null);
+
+  const simOut = await TOOLS.prepare_operation.run(ctx, {
+    operation: 'price_simulation',
+    cuveeQuery: "Terres d'encre",
+    unitPriceTTC: 39,
+  });
+  assert.ok((simOut.simulation as any)?.after.margeEuro > 2.5);
+  const simCards = TOOLS.prepare_operation.toCards(simOut, ctx);
+  assert.equal(simCards[0]?.id, 'card_price_simulation');
+});
+
+test('Express /api/ai/assistant injects contextSnapshot in systemInstruction without polluting contents', async () => {
+  await withTestServer(async (baseUrl) => {
+    let seenSystemInstruction = '';
+    let seenContents: unknown[] = [];
+
+    setAiClientFactory(() => ({
+      models: {
+        async generateContent(params) {
+          seenSystemInstruction = String(
+            (params.config as { systemInstruction?: string })?.systemInstruction ?? ''
+          );
+          seenContents = params.contents as unknown[];
+          return {
+            text: '| Cuvée | Marge |\n| --- | --- |\n| Barolo 2021 | -1,20 € |',
+            usageMetadata: {
+              promptTokenCount: 18500,
+              cachedContentTokenCount: 12000,
+              candidatesTokenCount: 42,
+            },
+          } as any;
+        },
+      },
+    }));
+
+    const snap = buildAssistantSnapshot(buildSeedContext());
+    const res = await fetch(`${baseUrl}/api/ai/assistant`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        questionId: 'q-snapshot-test',
+        history: [
+          {
+            role: 'user',
+            parts: [{ text: 'Quels vins hors France rapportent le moins ?' }],
+          },
+        ],
+        allowedTools: ['prepare_operation'],
+        contextSnapshot: snap,
+        scope: { activeTab: 'catalog', anonymizeClients: false, userLabel: 'Romain' },
+      }),
+    });
+
+    assert.equal(res.status, 200);
+    const data = (await res.json()) as any;
+    assert.equal(data.kind, 'answer');
+    assert.ok(seenSystemInstruction.includes('BASE MÉTIER TEMPS RÉEL'));
+    assert.ok(seenSystemInstruction.includes('Italie'));
+    assert.equal(JSON.stringify(seenContents).includes('BASE MÉTIER TEMPS RÉEL'), false);
+    assert.ok(Array.isArray(data.answer.followUps) && data.answer.followUps.length >= 2);
+  });
 });

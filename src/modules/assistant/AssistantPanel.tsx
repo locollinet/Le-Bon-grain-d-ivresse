@@ -110,10 +110,21 @@ function renderInlineMarkdown(line: string): React.ReactNode {
   });
 }
 
+function parseMarkdownTableRow(line: string): string[] {
+  const clean = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  return clean.split('|').map((c) => c.trim());
+}
+
+function isMarkdownTableSeparator(line: string): boolean {
+  const cells = parseMarkdownTableRow(line);
+  return cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+}
+
 function renderAssistantMarkdown(text: string): React.ReactNode {
   const lines = text.split('\n');
   const nodes: React.ReactNode[] = [];
   let bulletBuffer: string[] = [];
+  let tableBuffer: string[] = [];
 
   const flushBullets = (keyPrefix: string) => {
     if (bulletBuffer.length === 0) return;
@@ -127,20 +138,90 @@ function renderAssistantMarkdown(text: string): React.ReactNode {
     bulletBuffer = [];
   };
 
+  const flushTable = (keyPrefix: string) => {
+    if (tableBuffer.length === 0) return;
+    const rows = tableBuffer;
+    tableBuffer = [];
+
+    if (rows.length >= 2 && isMarkdownTableSeparator(rows[1])) {
+      const headers = parseMarkdownTableRow(rows[0]);
+      const bodyRows = rows.slice(2).map(parseMarkdownTableRow);
+      nodes.push(
+        <div
+          key={keyPrefix}
+          className="overflow-x-auto my-1.5 border border-[#ECEAE4] rounded-lg"
+        >
+          <table className="min-w-full text-[11px] border-collapse">
+            <thead className="bg-[#FAF9F7] border-b border-[#ECEAE4]">
+              <tr>
+                {headers.map((h, idx) => (
+                  <th
+                    key={idx}
+                    className="px-2 py-1.5 text-left font-semibold text-[#141413] whitespace-nowrap"
+                  >
+                    {renderInlineMarkdown(h)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#ECEAE4] bg-white">
+              {bodyRows.map((cols, rIdx) => (
+                <tr key={rIdx}>
+                  {headers.map((_, cIdx) => (
+                    <td
+                      key={cIdx}
+                      className="px-2 py-1.5 text-[#141413] align-top"
+                    >
+                      {renderInlineMarkdown(cols[cIdx] ?? '')}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+      return;
+    }
+
+    rows.forEach((raw, idx) => {
+      nodes.push(<p key={`${keyPrefix}_p_${idx}`}>{renderInlineMarkdown(raw)}</p>);
+    });
+  };
+
   lines.forEach((rawLine, i) => {
     const trimmed = rawLine.trim();
+    if (trimmed.startsWith('|') && trimmed.includes('|', 1)) {
+      flushBullets(`ul_pre_${i}`);
+      tableBuffer.push(trimmed);
+      return;
+    }
+    flushTable(`tbl_${i}`);
+
     const bulletMatch = trimmed.match(/^(?:[-•*]|\d+\.)\s+(.*)$/);
     if (bulletMatch) {
       bulletBuffer.push(bulletMatch[1]);
       return;
     }
     flushBullets(`ul_${i}`);
+
+    const headingMatch = trimmed.match(/^#{1,3}\s+(.*)$/);
+    if (headingMatch) {
+      nodes.push(
+        <div key={`h_${i}`} className="font-semibold text-[#721C24] pt-1">
+          {renderInlineMarkdown(headingMatch[1])}
+        </div>
+      );
+      return;
+    }
+
     if (!trimmed) {
-      nodes.push(<div key={`sp_${i}`} className="h-1.5" />);
+      nodes.push(<div key={`sp_${i}`} className="h-1" />);
     } else {
       nodes.push(<p key={`p_${i}`}>{renderInlineMarkdown(trimmed)}</p>);
     }
   });
+  flushTable('tbl_end');
   flushBullets('ul_end');
 
   return <div className="space-y-1">{nodes}</div>;
@@ -377,6 +458,7 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
         id: `msg_a_${Date.now()}`,
         role: 'assistant',
         mode: res.mode,
+        usedSnapshot: res.usedSnapshot,
         text: res.answer.text,
         cards: res.cards,
         followUps: res.answer.followUps,
@@ -953,7 +1035,9 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
                       {msg.mode === 'offline' ? 'Mode local déterministe · ' : ''}
                       {msg.usedTools && msg.usedTools.length > 0
                         ? `Sources : ${msg.usedTools.join(', ')}`
-                        : 'Réponse directe'}
+                        : msg.usedSnapshot
+                          ? 'Base live complète'
+                          : 'Réponse directe'}
                     </span>
                     <div className="flex items-center gap-1">
                       <button
