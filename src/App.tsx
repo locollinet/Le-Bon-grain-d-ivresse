@@ -1117,8 +1117,8 @@ export default function App() {
       }
 
       const orderRefSet = new Set(payload.orderRefs);
+      const invSet = new Set(payload.invoiceIds);
       if (payload.invoiceIds.length > 0) {
-        const invSet = new Set(payload.invoiceIds);
         for (const inv of invoices) {
           if (!invSet.has(inv.id)) continue;
           await updateFiscalDocumentDoc({
@@ -1131,9 +1131,14 @@ export default function App() {
         }
       }
 
-      if (orderRefSet.size > 0) {
+      if (orderRefSet.size > 0 || invSet.size > 0) {
         const updatedOrders = orders
-          .filter((o) => orderRefSet.has(o.refCommande) && o.statut !== 'annule')
+          .filter(
+            (o) =>
+              o.statut !== 'annule' &&
+              (orderRefSet.has(o.refCommande) ||
+                (o.invoiceId ? invSet.has(o.invoiceId) : false))
+          )
           .map((o) => ({
             ...o,
             paymentStatus: 'paye' as const,
@@ -1445,6 +1450,7 @@ export default function App() {
             companyLegalForm: settings.companyLegalForm,
             companyCapital: settings.companyCapital,
             companyAddress: settings.companyAddress,
+            defaultDeliveryAddress: settings.defaultDeliveryAddress,
             companySiret: settings.companySiret,
             companyRcs: settings.companyRcs,
             companyVatNumber: settings.companyVatNumber,

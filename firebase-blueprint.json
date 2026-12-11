@@ -62,6 +62,7 @@
         "companyLegalForm": { "type": "string", "maxLength": 120 },
         "companyCapital": { "type": "string", "maxLength": 80 },
         "companyAddress": { "type": "string", "maxLength": 300 },
+        "defaultDeliveryAddress": { "type": "string", "maxLength": 300 },
         "companySiret": { "type": "string", "maxLength": 60 },
         "companyRcs": { "type": "string", "maxLength": 120 },
         "companyVatNumber": { "type": "string", "maxLength": 60 },
@@ -143,6 +144,7 @@
         "catalogId": { "type": "string", "maxLength": 128 },
         "domaineId": { "type": "string", "maxLength": 128 },
         "purchaseOrderId": { "type": "string", "maxLength": 128 },
+        "storageSiteId": { "type": "string", "maxLength": 128 },
         "dateAchat": { "type": "string", "maxLength": 40 },
         "typeAchat": { "type": "string", "enum": ["avance", "allocation", "cave"] },
         "qteCommandee": { "type": "number" },
@@ -169,6 +171,7 @@
         "id": { "type": "string", "maxLength": 128 },
         "workspaceId": { "type": "string", "maxLength": 128 },
         "catalogId": { "type": "string", "maxLength": 128 },
+        "storageSiteId": { "type": "string", "maxLength": 128 },
         "date": { "type": "string", "maxLength": 40 },
         "reason": { "type": "string", "enum": ["casse", "bouchonnee", "degustation", "retour_client", "inventaire"] },
         "qtyDelta": { "type": "number" },
@@ -239,6 +242,7 @@
         "carrier": { "type": "string", "maxLength": 80 },
         "trackingNumber": { "type": "string", "maxLength": 120 },
         "deliveryAddress": { "type": "string", "maxLength": 300 },
+        "storageSiteId": { "type": "string", "maxLength": 128 },
         "codePromo": { "type": "string", "maxLength": 80 },
         "discountTTC": { "type": "number" },
         "notes": { "type": "string", "maxLength": 600 },
@@ -293,6 +297,8 @@
         "domaineName": { "type": "string", "maxLength": 160 },
         "date": { "type": "string", "maxLength": 40 },
         "expectedDeliveryDate": { "type": "string", "maxLength": 40 },
+        "deliverySiteId": { "type": "string", "maxLength": 128 },
+        "deliveryAddress": { "type": "string", "maxLength": 300 },
         "statut": { "type": "string", "enum": ["brouillon", "envoye", "recu"] },
         "lines": { "type": "array" },
         "totalBottles": { "type": "number" },
@@ -337,14 +343,67 @@
         "category": { "type": "string", "enum": ["stockage", "transport", "emballage", "commissions", "degustation", "autre"] },
         "label": { "type": "string", "maxLength": 200 },
         "supplier": { "type": "string", "maxLength": 160 },
+        "invoiceNumber": { "type": "string", "maxLength": 120 },
         "amountHT": { "type": "number" },
         "tvaRatePct": { "type": "number" },
+        "paymentStatus": { "type": "string", "enum": ["non_paye", "paye"] },
+        "paymentDueDate": { "type": "string", "maxLength": 40 },
+        "paidAt": { "type": "string", "maxLength": 40 },
+        "paymentMethod": { "type": "string", "maxLength": 30 },
+        "storageSiteId": { "type": "string", "maxLength": 128 },
         "notes": { "type": "string", "maxLength": 500 },
         "createdByUid": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "workspaceId", "date", "category", "label", "amountHT", "tvaRatePct", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "StorageSite": {
+      "title": "StorageSite",
+      "description": "Physical cellar or third-party logistics storage site with optional monthly billing model.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 160 },
+        "kind": { "type": "string", "enum": ["pretee", "prestataire", "propre"] },
+        "isBilled": { "type": "boolean" },
+        "providerName": { "type": "string", "maxLength": 160 },
+        "deliveryAddress": { "type": "string", "maxLength": 300 },
+        "contactName": { "type": "string", "maxLength": 120 },
+        "contactPhone": { "type": "string", "maxLength": 60 },
+        "contactEmail": { "type": "string", "maxLength": 200 },
+        "billingModel": { "type": "string", "enum": ["gratuit", "forfait_mensuel", "par_bouteille_mois", "par_caisse_mois"] },
+        "monthlyFeeHT": { "type": "number" },
+        "unitMonthlyRateHT": { "type": "number" },
+        "isDefault": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 600 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "name", "kind", "isBilled", "billingModel", "isDefault", "active", "updatedAt"]
+    },
+    "StockTransfer": {
+      "title": "StockTransfer",
+      "description": "Inter-site physical wine stock transfer between two storage sites (manual or extracted from PDF).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 40 },
+        "fromSiteId": { "type": "string", "maxLength": 128 },
+        "toSiteId": { "type": "string", "maxLength": 128 },
+        "referenceDoc": { "type": "string", "maxLength": 120 },
+        "lines": { "type": "array" },
+        "totalBottles": { "type": "number" },
+        "transportCostHT": { "type": "number" },
+        "linkedExpenseId": { "type": "string", "maxLength": 128 },
+        "source": { "type": "string", "enum": ["manual", "pdf_ia"] },
+        "notes": { "type": "string", "maxLength": 600 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "date", "fromSiteId", "toSiteId", "referenceDoc", "lines", "totalBottles", "source", "createdByUid", "createdAt"]
     },
     "AssistantThread": {
       "title": "AssistantThread",
@@ -420,6 +479,14 @@
     "/workspaces/{workspaceId}/expenses/{expenseId}": {
       "schema": { "$ref": "#/entities/OperatingExpense" },
       "description": "Operating expenses for real P&L."
+    },
+    "/workspaces/{workspaceId}/storageSites/{siteId}": {
+      "schema": { "$ref": "#/entities/StorageSite" },
+      "description": "Physical cellar and logistics provider storage sites."
+    },
+    "/workspaces/{workspaceId}/stockTransfers/{transferId}": {
+      "schema": { "$ref": "#/entities/StockTransfer" },
+      "description": "Inter-site physical wine transfers."
     },
     "/workspaces/{workspaceId}/assistantThreads/{threadId}": {
       "schema": { "$ref": "#/entities/AssistantThread" },

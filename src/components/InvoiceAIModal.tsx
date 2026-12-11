@@ -212,8 +212,14 @@ export const InvoiceAIModal: React.FC<InvoiceAIModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setDirectionHint(initialDirectionHint);
+      if (
+        storageSites.length > 0 &&
+        !storageSites.some((s) => s.id === selectedSiteId)
+      ) {
+        setSelectedSiteId(getDefaultStorageSiteId(storageSites));
+      }
     }
-  }, [isOpen, initialDirectionHint]);
+  }, [isOpen, initialDirectionHint, storageSites, selectedSiteId]);
 
   const catalogMap = useMemo(
     () => new Map(catalog.map((c) => [c.id, c])),
@@ -477,15 +483,21 @@ export const InvoiceAIModal: React.FC<InvoiceAIModalProps> = ({
         String(parsed.referencedDocumentNumber || invoiceNum)
       );
       const partyNeedle = normalizeSearchText(String(parsed.counterpartyName || ''));
+      const paidAmountNeedle =
+        Number(parsed.amountPaidTTC ?? 0) > 0
+          ? Number(parsed.amountPaidTTC)
+          : Number(parsed.totalTTC ?? 0);
       for (const cand of unpaidCandidates) {
         const candRef = normalizeSearchText(cand.ref);
+        const candParty = normalizeSearchText(cand.counterparty);
         if (refNeedle && candRef && (candRef.includes(refNeedle) || refNeedle.includes(candRef))) {
           matchedSet.add(cand.id);
         } else if (
           partyNeedle &&
-          normalizeSearchText(cand.counterparty).includes(partyNeedle) &&
-          Number(parsed.totalTTC ?? 0) > 0 &&
-          Math.abs(cand.amountTTC - Number(parsed.totalTTC ?? 0)) < 1
+          candParty &&
+          (candParty.includes(partyNeedle) || partyNeedle.includes(candParty)) &&
+          paidAmountNeedle > 0 &&
+          Math.abs(cand.amountTTC - paidAmountNeedle) < 1
         ) {
           matchedSet.add(cand.id);
         }
@@ -648,7 +660,10 @@ export const InvoiceAIModal: React.FC<InvoiceAIModalProps> = ({
       const orderRefs: string[] = [];
       const expenseIds: string[] = [];
       for (const composite of selectedUnpaidIds) {
-        const [kind, rawId] = composite.split(':');
+        const sepIdx = composite.indexOf(':');
+        if (sepIdx <= 0) continue;
+        const kind = composite.slice(0, sepIdx);
+        const rawId = composite.slice(sepIdx + 1);
         if (kind === 'lot') lotIds.push(rawId);
         else if (kind === 'inv') invoiceIds.push(rawId);
         else if (kind === 'ord') orderRefs.push(rawId);

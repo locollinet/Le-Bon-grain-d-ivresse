@@ -106,6 +106,27 @@ export const StockTransferModal: React.FC<StockTransferModalProps> = ({
     [stockRows]
   );
 
+  React.useEffect(() => {
+    if (!isOpen) return;
+    if (storageSites.length > 0 && !storageSites.some((s) => s.id === fromSiteId)) {
+      const nextFrom = storageSites[0].id;
+      setFromSiteId(nextFrom);
+      const nextTo = storageSites.find((s) => s.id !== nextFrom)?.id ?? nextFrom;
+      setToSiteId(nextTo);
+    } else if (
+      storageSites.length > 1 &&
+      (!storageSites.some((s) => s.id === toSiteId) || toSiteId === fromSiteId)
+    ) {
+      const nextTo = storageSites.find((s) => s.id !== fromSiteId)?.id ?? fromSiteId;
+      setToSiteId(nextTo);
+    }
+    if (catalog.length > 0) {
+      setLines((prev) =>
+        prev.map((l) => (l.catalogId ? l : { ...l, catalogId: catalog[0].id }))
+      );
+    }
+  }, [isOpen, storageSites, catalog, fromSiteId, toSiteId]);
+
   if (!isOpen) return null;
 
   const loadFile = (file: File) => {

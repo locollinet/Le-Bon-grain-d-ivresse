@@ -306,7 +306,7 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
         billingAddress:
           matchedCustomer?.billingAddress || first.deliveryAddress,
         shippingAddress:
-          matchedCustomer?.shippingAddress || first.deliveryAddress,
+          first.deliveryAddress || matchedCustomer?.shippingAddress,
       };
 
       let totalHT = 0;

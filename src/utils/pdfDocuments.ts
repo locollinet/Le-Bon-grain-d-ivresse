@@ -237,6 +237,70 @@ function drawRecipientBox(
   return startY + boxHeight + 7;
 }
 
+function drawDualInfoBoxes(
+  doc: jsPDF,
+  startY: number,
+  left: { kicker: string; title: string; lines: string[] },
+  right: { kicker: string; title: string; lines: string[] }
+): number {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const margin = 15;
+  const gap = 5;
+  const boxWidth = (pageWidth - margin * 2 - gap) / 2;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  const wrapCol = (lines: string[]) => {
+    const out: string[] = [];
+    for (const l of lines.filter((s) => s.trim().length > 0)) {
+      out.push(...doc.splitTextToSize(pdfText(l), boxWidth - 9));
+    }
+    return out;
+  };
+  const leftWrapped = wrapCol(left.lines);
+  const rightWrapped = wrapCol(right.lines);
+
+  const linesCount = Math.max(leftWrapped.length, rightWrapped.length, 1);
+  const boxHeight = Math.max(22, 15 + linesCount * 4.2);
+
+  const drawBox = (
+    x: number,
+    kicker: string,
+    title: string,
+    wrapped: string[]
+  ) => {
+    doc.setFillColor(...TINT_RGB);
+    doc.setDrawColor(...BORDER_RGB);
+    doc.setLineWidth(0.3);
+    doc.roundedRect(x, startY, boxWidth, boxHeight, 2, 2, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(...MUTED_RGB);
+    doc.text(pdfText(kicker.toUpperCase()), x + 4.5, startY + 5.5);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(...INK_RGB);
+    const titleLines = doc.splitTextToSize(pdfText(title), boxWidth - 9);
+    doc.text(titleLines[0] || '', x + 4.5, startY + 10.8);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(...MUTED_RGB);
+    let y = startY + 15.2;
+    for (const line of wrapped) {
+      doc.text(line, x + 4.5, y);
+      y += 4.2;
+    }
+  };
+
+  drawBox(margin, left.kicker, left.title, leftWrapped);
+  drawBox(margin + boxWidth + gap, right.kicker, right.title, rightWrapped);
+
+  return startY + boxHeight + 7;
+}
+
 // ============================================================================
 // 1. BON DE LIVRAISON (strictly zero prices, zero margins)
 // ============================================================================
@@ -261,7 +325,7 @@ export function buildDeliverySlipPdf(
 
   let y = drawDocumentHeader(
     doc,
-    settings.companyName || "Le Bon Grain d'Ivresse",
+    settings.companyName || "Le Bon Grain de l'Ivresse",
     leftLines,
     'Bon de livraison',
     `BL-${refCommande}`,
@@ -369,7 +433,7 @@ export function buildDeliverySlipPdf(
 
   drawFooterPageNumbers(
     doc,
-    settings.companyName || "Le Bon Grain d'Ivresse - Bon de livraison"
+    settings.companyName || "Le Bon Grain de l'Ivresse - Bon de livraison"
   );
   return doc;
 }
@@ -431,7 +495,7 @@ export function buildInvoicePdf(
 
   let y = drawDocumentHeader(
     doc,
-    comp.companyName || settings.companyName || "Le Bon Grain d'Ivresse",
+    comp.companyName || settings.companyName || "Le Bon Grain de l'Ivresse",
     companyLines,
     isAvoir ? "Facture d'avoir" : 'Facture',
     fiscalDoc.invoiceNumber,
@@ -443,7 +507,21 @@ export function buildInvoicePdf(
   const recipientTitle = cust.companyName || fullPersonName || 'Client';
   const custLeftLines: string[] = [];
   if (cust.companyName && fullPersonName) custLeftLines.push(fullPersonName);
-  if (cust.billingAddress) custLeftLines.push(cust.billingAddress);
+  const hasDistinctShipping = Boolean(
+    cust.shippingAddress &&
+      cust.shippingAddress.trim() &&
+      cust.shippingAddress.trim() !== (cust.billingAddress || '').trim()
+  );
+  if (cust.billingAddress) {
+    custLeftLines.push(
+      hasDistinctShipping
+        ? `Facturation : ${cust.billingAddress}`
+        : cust.billingAddress
+    );
+  }
+  if (hasDistinctShipping && cust.shippingAddress) {
+    custLeftLines.push(`Livraison : ${cust.shippingAddress}`);
+  }
   const custFiscal = [
     cust.siret ? `SIRET : ${cust.siret}` : '',
     cust.vatNumber ? `TVA : ${cust.vatNumber}` : '',
@@ -636,7 +714,9 @@ export function downloadInvoicePdf(
 export function buildPurchaseOrderPdf(
   po: SupplierPurchaseOrder,
   settings: AppSettings,
-  domainAddress?: string
+  domainAddress?: string,
+  deliverySiteName?: string,
+  fallbackDeliveryAddress?: string
 ): jsPDF {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
 
@@ -663,19 +743,36 @@ export function buildPurchaseOrderPdf(
 
   let y = drawDocumentHeader(
     doc,
-    settings.companyName || "Le Bon Grain d'Ivresse",
+    settings.companyName || "Le Bon Grain de l'Ivresse",
     companyLines,
     'Bon de commande fournisseur',
     po.poNumber,
     rightLines
   );
 
-  y = drawRecipientBox(
+  const resolvedDeliveryAddr =
+    po.deliveryAddress ||
+    fallbackDeliveryAddress ||
+    settings.defaultDeliveryAddress ||
+    settings.companyAddress ||
+    'À préciser';
+
+  y = drawDualInfoBoxes(
     doc,
     y,
-    'Destinataire (Domaine / Fournisseur)',
-    po.domaineName,
-    domainAddress ? [domainAddress] : []
+    {
+      kicker: 'Destinataire (Domaine / Fournisseur)',
+      title: po.domaineName,
+      lines: domainAddress ? [domainAddress] : [],
+    },
+    {
+      kicker: 'Adresse de livraison',
+      title:
+        deliverySiteName ||
+        settings.companyName ||
+        "Le Bon Grain de l'Ivresse",
+      lines: [resolvedDeliveryAddr],
+    }
   );
 
   const rows = po.lines.map((l) => [
@@ -760,7 +857,7 @@ export function buildPurchaseOrderPdf(
 
   drawFooterPageNumbers(
     doc,
-    settings.companyLegalLine || settings.companyName || "Le Bon Grain d'Ivresse"
+    settings.companyLegalLine || settings.companyName || "Le Bon Grain de l'Ivresse"
   );
   return doc;
 }
@@ -768,9 +865,17 @@ export function buildPurchaseOrderPdf(
 export function downloadPurchaseOrderPdf(
   po: SupplierPurchaseOrder,
   settings: AppSettings,
-  domainAddress?: string
+  domainAddress?: string,
+  deliverySiteName?: string,
+  fallbackDeliveryAddress?: string
 ): void {
-  const doc = buildPurchaseOrderPdf(po, settings, domainAddress);
+  const doc = buildPurchaseOrderPdf(
+    po,
+    settings,
+    domainAddress,
+    deliverySiteName,
+    fallbackDeliveryAddress
+  );
   triggerPdfDownload(
     doc,
     `${sanitizeFilename(`${po.poNumber}_${po.domaineName}`)}.pdf`
@@ -792,7 +897,7 @@ export function buildCustomerSlipPdf(
 
   let y = drawDocumentHeader(
     doc,
-    settings.companyName || "Le Bon Grain d'Ivresse",
+    settings.companyName || "Le Bon Grain de l'Ivresse",
     [
       settings.companyAddress || '',
       [settings.companyEmail, settings.companyPhone].filter(Boolean).join(' - '),
@@ -803,7 +908,21 @@ export function buildCustomerSlipPdf(
   );
 
   const clientDetails: string[] = [];
-  if (customer.billingAddress) clientDetails.push(customer.billingAddress);
+  const hasDistinctSlipShipping = Boolean(
+    customer.shippingAddress &&
+      customer.shippingAddress.trim() &&
+      customer.shippingAddress.trim() !== (customer.billingAddress || '').trim()
+  );
+  if (customer.billingAddress) {
+    clientDetails.push(
+      hasDistinctSlipShipping
+        ? `Facturation : ${customer.billingAddress}`
+        : customer.billingAddress
+    );
+  }
+  if (hasDistinctSlipShipping && customer.shippingAddress) {
+    clientDetails.push(`Livraison : ${customer.shippingAddress}`);
+  }
   if (!settings.anonymizeClients && customer.email) {
     clientDetails.push(customer.email);
   }
@@ -859,7 +978,7 @@ export function buildCustomerSlipPdf(
 
   drawFooterPageNumbers(
     doc,
-    settings.companyName || "Le Bon Grain d'Ivresse - Récapitulatif client"
+    settings.companyName || "Le Bon Grain de l'Ivresse - Récapitulatif client"
   );
   return doc;
 }
@@ -892,7 +1011,7 @@ export function buildWineListPdf(
     doc,
     settings.showcaseTitle ||
       settings.companyName ||
-      "Le Bon Grain d'Ivresse",
+      "Le Bon Grain de l'Ivresse",
     [
       settings.showcaseSubtitle || '',
       [settings.companyPhone, settings.companyEmail, settings.companyWebsite]
@@ -987,7 +1106,7 @@ export function buildWineListPdf(
 
   drawFooterPageNumbers(
     doc,
-    settings.companyLegalLine || settings.companyName || "Le Bon Grain d'Ivresse"
+    settings.companyLegalLine || settings.companyName || "Le Bon Grain de l'Ivresse"
   );
   return doc;
 }

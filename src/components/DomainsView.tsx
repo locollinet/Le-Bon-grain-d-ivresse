@@ -1316,7 +1316,16 @@ export const DomainsView: React.FC<DomainsViewProps> = ({
                           d.id === previewPO.domaineId ||
                           d.nom === previewPO.domaineName
                       )?.address ?? activeDomain?.profile.address;
-                    downloadPurchaseOrderPdf(previewPO, settings, domAddr);
+                    const deliverySite = previewPO.deliverySiteId
+                      ? storageSites.find((s) => s.id === previewPO.deliverySiteId)
+                      : undefined;
+                    downloadPurchaseOrderPdf(
+                      previewPO,
+                      settings,
+                      domAddr,
+                      deliverySite?.name,
+                      deliverySite?.deliveryAddress
+                    );
                   }}
                   className="px-3.5 py-1.5 rounded-lg bg-[#721C24] hover:bg-[#5E161D] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
                 >
@@ -1372,11 +1381,19 @@ export const DomainsView: React.FC<DomainsViewProps> = ({
                   <div className="font-semibold text-base mt-0.5">
                     {previewPO.domaineName}
                   </div>
-                  {activeDomain?.profile.address && (
-                    <div className="text-xs text-[#6B6A65] mt-0.5">
-                      {activeDomain.profile.address}
-                    </div>
-                  )}
+                  {(() => {
+                    const domAddr =
+                      domains.find(
+                        (d) =>
+                          d.id === previewPO.domaineId ||
+                          d.nom === previewPO.domaineName
+                      )?.address ?? activeDomain?.profile.address;
+                    return domAddr ? (
+                      <div className="text-xs text-[#6B6A65] mt-0.5">
+                        {domAddr}
+                      </div>
+                    ) : null;
+                  })()}
                 </div>
 
                 <div className="bg-[#FAF9F6] border border-[#E5E4DF] rounded-lg p-4 text-sm">
