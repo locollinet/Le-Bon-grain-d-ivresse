@@ -81,11 +81,62 @@ export type LotOrigin =
   | 'manual'
   | 'po_generated';
 
+export type StorageSiteKind = 'pretee' | 'prestataire' | 'propre';
+
+export type StorageBillingModel =
+  | 'gratuit'
+  | 'forfait_mensuel'
+  | 'par_bouteille_mois'
+  | 'par_caisse_mois';
+
+export interface StorageSite {
+  id: string;
+  name: string;
+  kind: StorageSiteKind;
+  isBilled: boolean;
+  providerName?: string;
+  deliveryAddress?: string;
+  contactName?: string;
+  contactPhone?: string;
+  contactEmail?: string;
+  billingModel: StorageBillingModel;
+  monthlyFeeHT?: number;
+  unitMonthlyRateHT?: number;
+  isDefault: boolean;
+  active: boolean;
+  notes?: string;
+  updatedAt?: string;
+}
+
+export interface StockTransferLine {
+  catalogId: string;
+  domaine: string;
+  cuvee: string;
+  qty: number;
+}
+
+export interface StockTransfer {
+  id: string;
+  date: string;
+  fromSiteId: string;
+  toSiteId: string;
+  referenceDoc: string;
+  lines: StockTransferLine[];
+  totalBottles: number;
+  transportCostHT?: number;
+  linkedExpenseId?: string;
+  source: 'manual' | 'pdf_ia';
+  notes?: string;
+  createdByUid: string;
+  createdAt: string;
+}
+
 export interface SupplierLot {
   id: string;
   catalogId: string;
   domaineId?: string;
   purchaseOrderId?: string;
+  storageSiteId?: string;
   dateAchat: string;
   typeAchat: LotType;
   qteCommandee: number;
@@ -113,6 +164,7 @@ export type StockAdjustmentReason =
 export interface StockAdjustment {
   id: string;
   catalogId: string;
+  storageSiteId?: string;
   date: string;
   reason: StockAdjustmentReason;
   qtyDelta: number;
@@ -195,6 +247,7 @@ export interface OrderLine {
   carrier?: string;
   trackingNumber?: string;
   deliveryAddress?: string;
+  storageSiteId?: string;
   codePromo?: string;
   discountTTC?: number;
   notes?: string;
@@ -235,6 +288,7 @@ export interface FiscalCompanySnapshot {
   companyLegalForm?: string;
   companyCapital?: string;
   companyAddress?: string;
+  defaultDeliveryAddress?: string;
   companySiret?: string;
   companyRcs?: string;
   companyVatNumber?: string;
@@ -293,6 +347,8 @@ export interface SupplierPurchaseOrder {
   domaineName: string;
   date: string;
   expectedDeliveryDate?: string;
+  deliverySiteId?: string;
+  deliveryAddress?: string;
   statut: PurchaseOrderStatus;
   lines: PurchaseOrderLine[];
   totalBottles: number;
@@ -335,14 +391,22 @@ export type ExpenseCategory =
   | 'degustation'
   | 'autre';
 
+export type ExpensePaymentStatus = 'non_paye' | 'paye';
+
 export interface OperatingExpense {
   id: string;
   date: string;
   category: ExpenseCategory;
   label: string;
   supplier?: string;
+  invoiceNumber?: string;
   amountHT: number;
   tvaRatePct: number;
+  paymentStatus?: ExpensePaymentStatus;
+  paymentDueDate?: string;
+  paidAt?: string;
+  paymentMethod?: PaymentMethod;
+  storageSiteId?: string;
   notes?: string;
   createdByUid: string;
   createdAt: string;
@@ -383,6 +447,7 @@ export interface AppSettings {
   companyLegalForm?: string;
   companyCapital?: string;
   companyAddress?: string;
+  defaultDeliveryAddress?: string;
   companySiret?: string;
   companyRcs?: string;
   companyVatNumber?: string;
@@ -401,6 +466,7 @@ export interface AppSettings {
 export interface StockSummaryRow {
   catalog: WineCatalogItem;
   physiqueCave: number; // Reçu fournisseur + ajustements - Remis client
+  physiqueBySite: Record<string, number>; // Répartition physique par lieu de stockage
   ajustementsNet: number; // Somme des StockAdjustments (casse, bouchonnée, dégustation, retour, inventaire)
   enCommandeFournisseur: number; // Commandé fournisseur non encore reçu
   reserveClients: number; // Commandes validées non encore remises (attente_reception + recu_lbg)

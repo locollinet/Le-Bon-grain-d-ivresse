@@ -117,7 +117,7 @@ service cloud.firestore {
           'fraisLogistiqueParBouteille', 'tauxMarqueCibleExw', 'anonymizeClients',
           'showcaseTitle', 'showcaseSubtitle', 'showcaseShowStock', 'showcaseShowBenchmark',
           'showcaseDisplayMode', 'companyName', 'companyLegalForm', 'companyCapital',
-          'companyAddress', 'companySiret', 'companyRcs', 'companyVatNumber',
+          'companyAddress', 'defaultDeliveryAddress', 'companySiret', 'companyRcs', 'companyVatNumber',
           'companyIban', 'companyBic', 'companyEmail', 'companyPhone', 'companyWebsite',
           'companyLegalLine', 'nextInvoiceSeq', 'nextCreditNoteSeq', 'nextPoSeq', 'updatedAt'
         ])
@@ -137,6 +137,7 @@ service cloud.firestore {
         && isOptStr(data, 'companyLegalForm', 120)
         && isOptStr(data, 'companyCapital', 80)
         && isOptStr(data, 'companyAddress', 300)
+        && isOptStr(data, 'defaultDeliveryAddress', 300)
         && isOptStr(data, 'companySiret', 60)
         && isOptStr(data, 'companyRcs', 120)
         && isOptStr(data, 'companyVatNumber', 60)
@@ -219,7 +220,7 @@ service cloud.firestore {
           'qteCommandee', 'qteRecue', 'coutUnitaireHT', 'statutLot', 'referenceFacture', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'workspaceId', 'catalogId', 'domaineId', 'purchaseOrderId', 'dateAchat',
+          'id', 'workspaceId', 'catalogId', 'domaineId', 'purchaseOrderId', 'storageSiteId', 'dateAchat',
           'typeAchat', 'qteCommandee', 'qteRecue', 'coutUnitaireHT', 'tvaRatePct',
           'shippingHT', 'statutLot', 'referenceFacture', 'paymentStatus',
           'paymentDueDate', 'paidAt', 'origin', 'notes', 'updatedAt'
@@ -229,6 +230,7 @@ service cloud.firestore {
         && data.catalogId is string && data.catalogId.size() <= 128
         && isOptStr(data, 'domaineId', 128)
         && isOptStr(data, 'purchaseOrderId', 128)
+        && isOptStr(data, 'storageSiteId', 128)
         && data.dateAchat is string && data.dateAchat.size() <= 40
         && (data.typeAchat == 'avance' || data.typeAchat == 'allocation' || data.typeAchat == 'cave')
         && data.qteCommandee is number && data.qteCommandee >= 0
@@ -251,11 +253,12 @@ service cloud.firestore {
           'id', 'workspaceId', 'catalogId', 'date', 'reason', 'qtyDelta', 'unitCostHT', 'createdByUid', 'createdAt'
         ])
         && data.keys().hasOnly([
-          'id', 'workspaceId', 'catalogId', 'date', 'reason', 'qtyDelta', 'unitCostHT', 'notes', 'createdByUid', 'createdAt'
+          'id', 'workspaceId', 'catalogId', 'storageSiteId', 'date', 'reason', 'qtyDelta', 'unitCostHT', 'notes', 'createdByUid', 'createdAt'
         ])
         && data.id == docId
         && data.workspaceId == wsId
         && data.catalogId is string && data.catalogId.size() <= 128
+        && isOptStr(data, 'storageSiteId', 128)
         && data.date is string && data.date.size() <= 40
         && (data.reason == 'casse' || data.reason == 'bouchonnee' || data.reason == 'degustation' || data.reason == 'retour_client' || data.reason == 'inventaire')
         && data.qtyDelta is number
@@ -301,7 +304,7 @@ service cloud.firestore {
           'coutAchatUnitaireHT', 'coutLogistiqueUnitaireHT', 'tvaRatePct', 'qte',
           'qteRemise', 'statut', 'source', 'paymentStatus', 'paymentMethod',
           'amountPaidTTC', 'paidAt', 'deliveryMode', 'shippingFeeClientTTC', 'carrier',
-          'trackingNumber', 'deliveryAddress', 'codePromo', 'discountTTC', 'notes',
+          'trackingNumber', 'deliveryAddress', 'storageSiteId', 'codePromo', 'discountTTC', 'notes',
           'locked', 'updatedAt'
         ])
         && data.id == docId
@@ -336,6 +339,7 @@ service cloud.firestore {
         && isOptStr(data, 'carrier', 80)
         && isOptStr(data, 'trackingNumber', 120)
         && isOptStr(data, 'deliveryAddress', 300)
+        && isOptStr(data, 'storageSiteId', 128)
         && isOptStr(data, 'codePromo', 80)
         && isOptNum(data, 'discountTTC')
         && isOptStr(data, 'notes', 600)
@@ -391,7 +395,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'workspaceId', 'poNumber', 'domaineId', 'domaineName', 'date',
-          'expectedDeliveryDate', 'statut', 'lines', 'totalBottles', 'totalHT',
+          'expectedDeliveryDate', 'deliverySiteId', 'deliveryAddress', 'statut', 'lines', 'totalBottles', 'totalHT',
           'notes', 'createdByUid', 'createdAt', 'updatedAt'
         ])
         && data.id == docId
@@ -401,6 +405,8 @@ service cloud.firestore {
         && data.domaineName is string && data.domaineName.size() <= 160
         && data.date is string && data.date.size() <= 40
         && isOptStr(data, 'expectedDeliveryDate', 40)
+        && isOptStr(data, 'deliverySiteId', 128)
+        && isOptStr(data, 'deliveryAddress', 300)
         && (data.statut == 'brouillon' || data.statut == 'envoye' || data.statut == 'recu')
         && data.lines is list && data.lines.size() >= 1 && data.lines.size() <= 100 && data.lines[0] is map
         && data.totalBottles is number && data.totalBottles >= 1
@@ -442,8 +448,9 @@ service cloud.firestore {
           'createdByUid', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'workspaceId', 'date', 'category', 'label', 'supplier', 'amountHT',
-          'tvaRatePct', 'notes', 'createdByUid', 'createdAt', 'updatedAt'
+          'id', 'workspaceId', 'date', 'category', 'label', 'supplier', 'invoiceNumber',
+          'amountHT', 'tvaRatePct', 'paymentStatus', 'paymentDueDate', 'paidAt',
+          'paymentMethod', 'storageSiteId', 'notes', 'createdByUid', 'createdAt', 'updatedAt'
         ])
         && data.id == docId
         && data.workspaceId == wsId
@@ -451,12 +458,75 @@ service cloud.firestore {
         && (data.category == 'stockage' || data.category == 'transport' || data.category == 'emballage' || data.category == 'commissions' || data.category == 'degustation' || data.category == 'autre')
         && data.label is string && data.label.size() >= 1 && data.label.size() <= 200
         && isOptStr(data, 'supplier', 160)
+        && isOptStr(data, 'invoiceNumber', 120)
         && data.amountHT is number && data.amountHT >= 0
         && data.tvaRatePct is number && data.tvaRatePct >= 0 && data.tvaRatePct <= 100
+        && (!('paymentStatus' in data) || data.paymentStatus == 'non_paye' || data.paymentStatus == 'paye')
+        && isOptStr(data, 'paymentDueDate', 40)
+        && isOptStr(data, 'paidAt', 40)
+        && isOptStr(data, 'paymentMethod', 30)
+        && isOptStr(data, 'storageSiteId', 128)
         && isOptStr(data, 'notes', 500)
         && data.createdByUid is string && data.createdByUid.size() <= 128
         && data.createdAt is string && data.createdAt.size() <= 40
         && data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidStorageSite(data, wsId, docId) {
+      return data.keys().hasAll([
+          'id', 'workspaceId', 'name', 'kind', 'isBilled', 'billingModel',
+          'isDefault', 'active', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'workspaceId', 'name', 'kind', 'isBilled', 'providerName',
+          'deliveryAddress', 'contactName', 'contactPhone', 'contactEmail',
+          'billingModel', 'monthlyFeeHT', 'unitMonthlyRateHT', 'isDefault',
+          'active', 'notes', 'updatedAt'
+        ])
+        && data.id == docId
+        && data.workspaceId == wsId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && (data.kind == 'pretee' || data.kind == 'prestataire' || data.kind == 'propre')
+        && data.isBilled is bool
+        && isOptStr(data, 'providerName', 160)
+        && isOptStr(data, 'deliveryAddress', 300)
+        && isOptStr(data, 'contactName', 120)
+        && isOptStr(data, 'contactPhone', 60)
+        && isOptStr(data, 'contactEmail', 200)
+        && (data.billingModel == 'gratuit' || data.billingModel == 'forfait_mensuel' || data.billingModel == 'par_bouteille_mois' || data.billingModel == 'par_caisse_mois')
+        && (!('monthlyFeeHT' in data) || (data.monthlyFeeHT is number && data.monthlyFeeHT >= 0))
+        && (!('unitMonthlyRateHT' in data) || (data.unitMonthlyRateHT is number && data.unitMonthlyRateHT >= 0))
+        && data.isDefault is bool
+        && data.active is bool
+        && isOptStr(data, 'notes', 600)
+        && data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidStockTransfer(data, wsId, docId) {
+      return data.keys().hasAll([
+          'id', 'workspaceId', 'date', 'fromSiteId', 'toSiteId', 'referenceDoc',
+          'lines', 'totalBottles', 'source', 'createdByUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'workspaceId', 'date', 'fromSiteId', 'toSiteId', 'referenceDoc',
+          'lines', 'totalBottles', 'transportCostHT', 'linkedExpenseId',
+          'source', 'notes', 'createdByUid', 'createdAt'
+        ])
+        && data.id == docId
+        && data.workspaceId == wsId
+        && data.date is string && data.date.size() <= 40
+        && data.fromSiteId is string && data.fromSiteId.size() >= 1 && data.fromSiteId.size() <= 128
+        && data.toSiteId is string && data.toSiteId.size() >= 1 && data.toSiteId.size() <= 128
+        && data.fromSiteId != data.toSiteId
+        && data.referenceDoc is string && data.referenceDoc.size() <= 120
+        && data.lines is list && data.lines.size() >= 1 && data.lines.size() <= 100 && data.lines[0] is map
+        && data.totalBottles is number && data.totalBottles >= 1
+        && (!('transportCostHT' in data) || (data.transportCostHT is number && data.transportCostHT >= 0))
+        && isOptStr(data, 'linkedExpenseId', 128)
+        && (data.source == 'manual' || data.source == 'pdf_ia')
+        && isOptStr(data, 'notes', 600)
+        && data.createdByUid is string && data.createdByUid.size() <= 128
+        && data.createdAt is string && data.createdAt.size() <= 40;
     }
 
     function isValidAssistantThread(data, wsId, docId) {
@@ -641,7 +711,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'statut', 'qteRemise', 'paymentStatus', 'paymentMethod', 'amountPaidTTC',
               'paidAt', 'deliveryMode', 'carrier', 'trackingNumber', 'deliveryAddress',
-              'creditNoteId', 'creditNoteNumber', 'notes', 'updatedAt'
+              'storageSiteId', 'creditNoteId', 'creditNoteNumber', 'notes', 'updatedAt'
             ])
           );
         allow delete: if isValidId(workspaceId) && isValidId(orderId)
@@ -685,7 +755,7 @@ service cloud.firestore {
           && incoming().createdByUid == existing().createdByUid
           && incoming().createdAt == existing().createdAt
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'statut', 'expectedDeliveryDate', 'notes', 'updatedAt'
+            'statut', 'expectedDeliveryDate', 'deliverySiteId', 'deliveryAddress', 'notes', 'updatedAt'
           ]);
         allow delete: if isValidId(workspaceId) && isValidId(poId) && isWorkspaceMember(workspaceId);
       }
@@ -719,6 +789,31 @@ service cloud.firestore {
           && incoming().createdByUid == existing().createdByUid
           && incoming().createdAt == existing().createdAt;
         allow delete: if isValidId(workspaceId) && isValidId(expenseId) && isWorkspaceMember(workspaceId);
+      }
+
+      match /storageSites/{siteId} {
+        allow get: if isValidId(workspaceId) && isValidId(siteId) && isWorkspaceMember(workspaceId);
+        allow list: if isWorkspaceMember(workspaceId) && existing().workspaceId == workspaceId;
+        allow create: if isValidId(workspaceId) && isValidId(siteId)
+          && isWorkspaceMember(workspaceId)
+          && isValidStorageSite(incoming(), workspaceId, siteId);
+        allow update: if isValidId(workspaceId) && isValidId(siteId)
+          && isValidStorageSite(incoming(), workspaceId, siteId)
+          && isWorkspaceMember(workspaceId)
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId;
+        allow delete: if isValidId(workspaceId) && isValidId(siteId) && isWorkspaceMember(workspaceId);
+      }
+
+      match /stockTransfers/{transferId} {
+        allow get: if isValidId(workspaceId) && isValidId(transferId) && isWorkspaceMember(workspaceId);
+        allow list: if isWorkspaceMember(workspaceId) && existing().workspaceId == workspaceId;
+        allow create: if isValidId(workspaceId) && isValidId(transferId)
+          && isWorkspaceMember(workspaceId)
+          && isValidStockTransfer(incoming(), workspaceId, transferId)
+          && incoming().createdByUid == request.auth.uid;
+        allow update: if false;
+        allow delete: if isValidId(workspaceId) && isValidId(transferId) && isWorkspaceAdmin(workspaceId);
       }
 
       match /assistantThreads/{threadId} {

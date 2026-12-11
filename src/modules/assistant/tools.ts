@@ -13,6 +13,8 @@ import type {
   PurchaseOrderStatus,
   SalesCampaign,
   StockAdjustment,
+  StockTransfer,
+  StorageSite,
   SupplierLot,
   SupplierPurchaseOrder,
   WineCatalogItem,
@@ -50,6 +52,8 @@ export interface AssistantToolContext {
   settings: AppSettings;
   activeTab: ActiveTab;
   adjustments?: StockAdjustment[];
+  stockTransfers?: StockTransfer[];
+  storageSites?: StorageSite[];
   customerProfiles?: CustomerProfile[];
   domains?: DomainSupplier[];
   purchaseOrders?: SupplierPurchaseOrder[];
@@ -1446,7 +1450,7 @@ const customerInsightsAndRecapTool: AssistantTool<CustomerInsightsInput> = {
       if (readyLines.length > 0 || waitingLines.length > 0) {
         const lines: string[] = [
           `Bonjour ${target.prenom || target.nom},`,
-          `Voici le point sur vos réservations Le Bon Grain d'Ivresse :`,
+          `Voici le point sur vos réservations Le Bon Grain de l'Ivresse :`,
           '',
         ];
         if (readyLines.length > 0) {
@@ -1463,7 +1467,7 @@ const customerInsightsAndRecapTool: AssistantTool<CustomerInsightsInput> = {
           );
           lines.push('');
         }
-        lines.push('À très vite,\nRomain — Le Bon Grain d’Ivresse');
+        lines.push('À très vite,\nRomain — Le Bon Grain de l’Ivresse');
         whatsappDraft = {
           clientDisplayName: `${target.prenom} ${target.nom}`.trim(),
           text: lines.join('\n'),
@@ -1891,7 +1895,7 @@ const prepareOperationTool: AssistantTool<PrepareOperationInput> = {
       const waitingLines = target.orders.filter((o) => o.statut === 'attente_reception');
       const lines: string[] = [
         `Bonjour ${target.prenom || target.nom},`,
-        `Voici le point sur vos réservations Le Bon Grain d'Ivresse :`,
+        `Voici le point sur vos réservations Le Bon Grain de l'Ivresse :`,
         '',
       ];
       if (readyLines.length > 0) {
@@ -1912,7 +1916,7 @@ const prepareOperationTool: AssistantTool<PrepareOperationInput> = {
         lines.push(`Reste à régler : ${formatEUR(target.resteAEncaisserTTC)} TTC.`);
         lines.push('');
       }
-      lines.push('À très vite,\nRomain — Le Bon Grain d’Ivresse');
+      lines.push('À très vite,\nRomain — Le Bon Grain de l’Ivresse');
 
       const displayName = `${target.prenom} ${target.nom}`.trim();
       const text = lines.join('\n');

@@ -10,31 +10,45 @@ import {
   CheckCircle2,
   AlertTriangle,
   X,
+  ArrowLeftRight,
+  MapPin,
 } from 'lucide-react';
 import {
   StockAdjustment,
   StockAdjustmentReason,
   StockSummaryRow,
+  StockTransfer,
+  StorageSite,
   SupplierLot,
   WineCatalogItem,
 } from '../types/wine';
-import { formatDateFR, formatEUR, normalizeSearchText } from '../utils/wineMath';
+import {
+  estimateSiteMonthlyStorageCostHT,
+  formatDateFR,
+  formatEUR,
+  getDefaultStorageSiteId,
+  normalizeSearchText,
+} from '../utils/wineMath';
 
 interface StockViewProps {
   stockRows: StockSummaryRow[];
   lots: SupplierLot[];
   adjustments: StockAdjustment[];
+  transfers: StockTransfer[];
+  storageSites: StorageSite[];
   catalog: WineCatalogItem[];
   currentUserUid: string;
   isAdmin: boolean;
-  onReceiveLot: (lotId: string) => Promise<void>;
+  onReceiveLot: (lotId: string, storageSiteId?: string) => Promise<void>;
   onEditLot: (lot: SupplierLot) => void;
   onToggleLotPayment: (lot: SupplierLot) => Promise<void>;
   onDeleteLot: (lotId: string) => Promise<void>;
   onAddAdjustment: (adj: StockAdjustment) => Promise<void>;
   onDeleteAdjustment: (adjId: string) => Promise<void>;
+  onDeleteTransfer: (transferId: string) => Promise<void>;
   onOpenNewLotModal: () => void;
   onOpenInvoiceAI: () => void;
+  onOpenTransferModal: () => void;
 }
 
 const REASON_META: Record<
@@ -52,6 +66,8 @@ export const StockView: React.FC<StockViewProps> = ({
   stockRows,
   lots,
   adjustments,
+  transfers,
+  storageSites,
   catalog,
   currentUserUid,
   isAdmin,
@@ -61,20 +77,34 @@ export const StockView: React.FC<StockViewProps> = ({
   onDeleteLot,
   onAddAdjustment,
   onDeleteAdjustment,
+  onDeleteTransfer,
   onOpenNewLotModal,
   onOpenInvoiceAI,
+  onOpenTransferModal,
 }) => {
-  const [subTab, setSubTab] = useState<'inventory' | 'lots' | 'adjustments'>(
-    'inventory'
-  );
+  const [subTab, setSubTab] = useState<
+    'inventory' | 'lots' | 'transfers' | 'adjustments'
+  >('inventory');
   const [search, setSearch] = useState('');
   const [filterMode, setFilterMode] = useState<
     'all' | 'dispo' | 'deficit' | 'cave'
   >('all');
+  const [siteFilter, setSiteFilter] = useState<string>('all');
+
+  const defaultSiteId = getDefaultStorageSiteId(storageSites);
+  const siteMap = useMemo(
+    () => new Map(storageSites.map((s) => [s.id, s])),
+    [storageSites]
+  );
+
+  // Receive site picker modal
+  const [receivingLot, setReceivingLot] = useState<SupplierLot | null>(null);
+  const [receiveSiteId, setReceiveSiteId] = useState<string>(defaultSiteId);
 
   // Adjustment modal
   const [adjModalOpen, setAdjModalOpen] = useState(false);
   const [adjCatalogId, setAdjCatalogId] = useState(catalog[0]?.id ?? '');
+  const [adjSiteId, setAdjSiteId] = useState(defaultSiteId);
   const [adjDate, setAdjDate] = useState(new Date().toISOString().slice(0, 10));
   const [adjReason, setAdjReason] = useState<StockAdjustmentReason>('casse');
   const [adjQty, setAdjQty] = useState(1);
@@ -93,13 +123,16 @@ export const StockView: React.FC<StockViewProps> = ({
       if (filterMode === 'dispo' && r.disponibleVente <= 0) return false;
       if (filterMode === 'deficit' && r.disponibleVente >= 0) return false;
       if (filterMode === 'cave' && r.physiqueCave <= 0) return false;
+      if (siteFilter !== 'all' && (r.physiqueBySite?.[siteFilter] ?? 0) <= 0) {
+        return false;
+      }
       if (!q) return true;
       const hay = normalizeSearchText(
         `${r.catalog.domaine} ${r.catalog.cuvee} ${r.catalog.region} ${r.catalog.vente} ${r.catalog.millesime ?? ''}`
       );
       return hay.includes(q);
     });
-  }, [stockRows, search, filterMode]);
+  }, [stockRows, search, filterMode, siteFilter]);
 
   const filteredLots = useMemo(() => {
     const q = normalizeSearchText(search);
@@ -107,13 +140,29 @@ export const StockView: React.FC<StockViewProps> = ({
       .filter((l) => {
         if (!q) return true;
         const cat = catalogMap.get(l.catalogId);
+        const site = siteMap.get(l.storageSiteId ?? defaultSiteId);
         const hay = normalizeSearchText(
-          `${l.referenceFacture} ${cat?.domaine ?? ''} ${cat?.cuvee ?? ''} ${l.notes ?? ''}`
+          `${l.referenceFacture} ${cat?.domaine ?? ''} ${cat?.cuvee ?? ''} ${site?.name ?? ''} ${l.notes ?? ''}`
         );
         return hay.includes(q);
       })
       .sort((a, b) => b.dateAchat.localeCompare(a.dateAchat));
-  }, [lots, search, catalogMap]);
+  }, [lots, search, catalogMap, siteMap, defaultSiteId]);
+
+  const filteredTransfers = useMemo(() => {
+    const q = normalizeSearchText(search);
+    return [...transfers]
+      .filter((tr) => {
+        if (!q) return true;
+        const fromName = siteMap.get(tr.fromSiteId)?.name ?? '';
+        const toName = siteMap.get(tr.toSiteId)?.name ?? '';
+        const hay = normalizeSearchText(
+          `${tr.referenceDoc} ${fromName} ${toName} ${tr.notes ?? ''} ${tr.lines.map((l) => `${l.domaine} ${l.cuvee}`).join(' ')}`
+        );
+        return hay.includes(q);
+      })
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }, [transfers, search, siteMap]);
 
   const totals = useMemo(() => {
     let physique = 0;
@@ -121,19 +170,38 @@ export const StockView: React.FC<StockViewProps> = ({
     let dispo = 0;
     let deficit = 0;
     let capital = 0;
+    const bySite: Record<string, number> = {};
+    for (const s of storageSites) bySite[s.id] = 0;
+
     for (const r of stockRows) {
       physique += r.physiqueCave;
       enCmd += r.enCommandeFournisseur;
       if (r.disponibleVente > 0) dispo += r.disponibleVente;
       if (r.disponibleVente < 0) deficit += Math.abs(r.disponibleVente);
       capital += r.capitalImmobiliseHT;
+      for (const [sid, qty] of Object.entries(r.physiqueBySite ?? {})) {
+        if (qty > 0) bySite[sid] = (bySite[sid] ?? 0) + qty;
+      }
     }
     const totalAdjustCostHT = adjustments.reduce(
       (s, a) => s + (a.qtyDelta < 0 ? Math.abs(a.qtyDelta) * a.unitCostHT : 0),
       0
     );
-    return { physique, enCmd, dispo, deficit, capital, totalAdjustCostHT };
-  }, [stockRows, adjustments]);
+    const estimatedMonthlyStorageHT = storageSites.reduce(
+      (s, site) => s + estimateSiteMonthlyStorageCostHT(site, bySite[site.id] ?? 0),
+      0
+    );
+    return {
+      physique,
+      bySite,
+      estimatedMonthlyStorageHT,
+      enCmd,
+      dispo,
+      deficit,
+      capital,
+      totalAdjustCostHT,
+    };
+  }, [stockRows, adjustments, storageSites]);
 
   const handleCreateAdjustment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -146,6 +214,7 @@ export const StockView: React.FC<StockViewProps> = ({
       const adj: StockAdjustment = {
         id: `adj_${Date.now()}`,
         catalogId: adjCatalogId,
+        storageSiteId: adjSiteId || defaultSiteId,
         date: adjDate,
         reason: adjReason,
         qtyDelta: signedDelta,
@@ -179,8 +248,16 @@ export const StockView: React.FC<StockViewProps> = ({
         </div>
         <div className="flex flex-wrap gap-2">
           <button
+            onClick={onOpenTransferModal}
+            className="px-3 py-2 rounded-lg border border-[#721C24] bg-[#FDF8F8] hover:bg-[#FAF0F0] text-[#721C24] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5" />
+            Transfert entre sites (PDF)
+          </button>
+          <button
             onClick={() => {
               setAdjCatalogId(catalog[0]?.id ?? '');
+              setAdjSiteId(defaultSiteId);
               setAdjModalOpen(true);
             }}
             className="px-3 py-2 rounded-lg border border-[#E5E4DF] bg-white hover:bg-[#FAF9F6] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
@@ -190,9 +267,9 @@ export const StockView: React.FC<StockViewProps> = ({
           </button>
           <button
             onClick={onOpenInvoiceAI}
-            className="px-3 py-2 rounded-lg border border-[#721C24] text-[#721C24] bg-[#FDF8F8] hover:bg-[#FAF0F0] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-2 rounded-lg border border-[#E5E4DF] bg-white hover:bg-[#FAF9F6] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
           >
-            <Sparkles className="w-3.5 h-3.5" />
+            <Sparkles className="w-3.5 h-3.5 text-[#721C24]" />
             Importer facture IA
           </button>
           <button
@@ -209,10 +286,25 @@ export const StockView: React.FC<StockViewProps> = ({
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <div className="bg-white border border-[#E5E4DF] rounded-xl p-4">
           <div className="text-[11px] uppercase tracking-wider text-[#6B6A65]">
-            Physique en cave
+            En cave physique
           </div>
           <div className="mt-1 font-mono text-2xl font-semibold tabular-nums">
             {totals.physique} btl
+          </div>
+          <div className="mt-1.5 space-y-0.5 text-[11px] text-[#6B6A65]">
+            {storageSites.map((s) => (
+              <div key={s.id} className="flex items-center justify-between gap-2">
+                <span className="truncate">{s.name}</span>
+                <span className="font-mono font-medium text-[#18181B]">
+                  {totals.bySite[s.id] ?? 0} btl
+                </span>
+              </div>
+            ))}
+            {totals.estimatedMonthlyStorageHT > 0 && (
+              <div className="text-[10px] text-[#92400E] pt-0.5">
+                Garde estimée : {formatEUR(totals.estimatedMonthlyStorageHT)} HT/mois
+              </div>
+            )}
           </div>
         </div>
         <div className="bg-white border border-[#E5E4DF] rounded-xl p-4">
@@ -256,11 +348,12 @@ export const StockView: React.FC<StockViewProps> = ({
       {/* Sub-tabs & Search */}
       <div className="bg-white border border-[#E5E4DF] rounded-xl overflow-hidden">
         <div className="px-4 pt-3 border-b border-[#E5E4DF] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex gap-1">
+          <div className="flex flex-wrap gap-1">
             {(
               [
                 ['inventory', `Inventaire cuvées (${stockRows.length})`],
                 ['lots', `Lots fournisseurs (${lots.length})`],
+                ['transfers', `Transferts inter-sites (${transfers.length})`],
                 ['adjustments', `Mouvements & Casse (${adjustments.length})`],
               ] as const
             ).map(([id, label]) => (
@@ -278,29 +371,43 @@ export const StockView: React.FC<StockViewProps> = ({
             ))}
           </div>
 
-          <div className="flex items-center gap-2 pb-2 sm:pb-2.5">
+          <div className="flex flex-wrap items-center gap-2 pb-2 sm:pb-2.5">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-[#6B6A65] absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Filtrer…"
-                className="pl-8 pr-3 py-1.5 text-xs border border-[#E5E4DF] rounded-lg w-48 sm:w-56"
+                className="pl-8 pr-3 py-1.5 text-xs border border-[#E5E4DF] rounded-lg w-44 sm:w-52"
               />
             </div>
             {subTab === 'inventory' && (
-              <select
-                value={filterMode}
-                onChange={(e) =>
-                  setFilterMode(e.target.value as typeof filterMode)
-                }
-                className="text-xs border border-[#E5E4DF] rounded-lg px-2.5 py-1.5 bg-white"
-              >
-                <option value="all">Tout</option>
-                <option value="dispo">Disponibles (&gt;0)</option>
-                <option value="deficit">À commander (&lt;0)</option>
-                <option value="cave">En cave physique</option>
-              </select>
+              <>
+                <select
+                  value={siteFilter}
+                  onChange={(e) => setSiteFilter(e.target.value)}
+                  className="text-xs border border-[#E5E4DF] rounded-lg px-2.5 py-1.5 bg-white"
+                >
+                  <option value="all">Tous les lieux</option>
+                  {storageSites.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={filterMode}
+                  onChange={(e) =>
+                    setFilterMode(e.target.value as typeof filterMode)
+                  }
+                  className="text-xs border border-[#E5E4DF] rounded-lg px-2.5 py-1.5 bg-white"
+                >
+                  <option value="all">Tout</option>
+                  <option value="dispo">Disponibles (&gt;0)</option>
+                  <option value="deficit">À commander (&lt;0)</option>
+                  <option value="cave">En cave physique</option>
+                </select>
+              </>
             )}
           </div>
         </div>
@@ -334,7 +441,15 @@ export const StockView: React.FC<StockViewProps> = ({
                       </div>
                     </td>
                     <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
-                      {r.physiqueCave}
+                      <div>{r.physiqueCave}</div>
+                      {r.physiqueCave > 0 && storageSites.length > 1 && (
+                        <div className="text-[10px] text-[#6B6A65] font-sans whitespace-nowrap">
+                          {storageSites
+                            .filter((s) => (r.physiqueBySite?.[s.id] ?? 0) > 0)
+                            .map((s) => `${s.name.split(' ')[0]}: ${r.physiqueBySite[s.id]}`)
+                            .join(' · ')}
+                        </div>
+                      )}
                     </td>
                     <td
                       className={`py-2.5 px-2.5 text-right font-mono text-xs tabular-nums ${
@@ -418,11 +533,15 @@ export const StockView: React.FC<StockViewProps> = ({
                         <div className="font-medium text-[#18181B]">
                           {cat ? `${cat.domaine} — ${cat.cuvee}` : lot.catalogId}
                         </div>
-                        {lot.notes && (
-                          <div className="text-[11px] text-[#6B6A65] truncate max-w-xs">
-                            {lot.notes}
-                          </div>
-                        )}
+                        <div className="text-[11px] text-[#6B6A65] flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1">
+                            <MapPin className="w-3 h-3 text-[#721C24]" />
+                            {siteMap.get(lot.storageSiteId ?? defaultSiteId)?.name ?? 'Cave'}
+                          </span>
+                          {lot.notes && (
+                            <span className="truncate max-w-xs">· {lot.notes}</span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
                         {lot.qteRecue} / {lot.qteCommandee}
@@ -453,7 +572,10 @@ export const StockView: React.FC<StockViewProps> = ({
                       <td className="py-2.5 px-4 text-right whitespace-nowrap">
                         {!isReceived ? (
                           <button
-                            onClick={() => onReceiveLot(lot.id)}
+                            onClick={() => {
+                              setReceivingLot(lot);
+                              setReceiveSiteId(lot.storageSiteId ?? defaultSiteId);
+                            }}
                             className="px-2.5 py-1 rounded bg-[#15803D] hover:bg-[#166534] text-white text-xs font-medium inline-flex items-center gap-1 mr-1 cursor-pointer"
                           >
                             <PackageCheck className="w-3.5 h-3.5" />
@@ -483,6 +605,85 @@ export const StockView: React.FC<StockViewProps> = ({
                     </tr>
                   );
                 })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* Sub-tab 2b: Inter-site Transfers */}
+        {subTab === 'transfers' && (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="bg-[#F6F6F4] text-xs text-[#6B6A65] uppercase">
+                <tr>
+                  <th className="text-left py-2.5 px-4 font-medium">Date · Réf</th>
+                  <th className="text-left py-2.5 px-3 font-medium">Trajet entre sites</th>
+                  <th className="text-left py-2.5 px-3 font-medium">Cuvées transférées</th>
+                  <th className="text-right py-2.5 px-3 font-medium">Total btl</th>
+                  <th className="text-right py-2.5 px-3 font-medium">Coût HT</th>
+                  <th className="text-right py-2.5 px-4 font-medium">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5E4DF]">
+                {filteredTransfers.map((tr) => {
+                  const fromName = siteMap.get(tr.fromSiteId)?.name ?? tr.fromSiteId;
+                  const toName = siteMap.get(tr.toSiteId)?.name ?? tr.toSiteId;
+                  return (
+                    <tr key={tr.id} className="hover:bg-[#FAF9F6]">
+                      <td className="py-2.5 px-4 whitespace-nowrap">
+                        <div className="font-mono text-xs text-[#18181B]">
+                          {tr.referenceDoc}
+                        </div>
+                        <div className="text-[11px] text-[#6B6A65]">
+                          {formatDateFR(tr.date)} · {tr.source === 'pdf_ia' ? 'PDF IA' : 'Manuel'}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-xs whitespace-nowrap">
+                        <span className="font-medium text-[#B91C1C]">{fromName}</span>
+                        <span className="mx-1.5 text-[#6B6A65]">→</span>
+                        <span className="font-medium text-[#15803D]">{toName}</span>
+                      </td>
+                      <td className="py-2.5 px-3 text-xs">
+                        {tr.lines.map((l, idx) => (
+                          <div key={`${tr.id}_${idx}`}>
+                            <span className="font-mono font-semibold">{l.qty}×</span>{' '}
+                            {l.domaine ? `${l.domaine} — ` : ''}
+                            {l.cuvee}
+                          </div>
+                        ))}
+                        {tr.notes && (
+                          <div className="text-[11px] text-[#6B6A65] mt-0.5">
+                            {tr.notes}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-semibold">
+                        {tr.totalBottles} btl
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-xs">
+                        {tr.transportCostHT ? formatEUR(tr.transportCostHT) : '—'}
+                      </td>
+                      <td className="py-2.5 px-4 text-right">
+                        {isAdmin && (
+                          <button
+                            onClick={() => onDeleteTransfer(tr.id)}
+                            title="Annuler / supprimer ce transfert (admin)"
+                            className="p-1.5 text-[#6B6A65] hover:text-[#B91C1C] cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {filteredTransfers.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-xs text-[#6B6A65]">
+                      Aucun transfert inter-sites enregistré. Cliquez sur « Transfert entre sites (PDF) » pour déplacer des bouteilles entre vos 2 caves.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -596,6 +797,23 @@ export const StockView: React.FC<StockViewProps> = ({
 
             <div>
               <label className="block text-xs font-medium text-[#6B6A65] mb-1">
+                Lieu de stockage concerné *
+              </label>
+              <select
+                value={adjSiteId}
+                onChange={(e) => setAdjSiteId(e.target.value)}
+                className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg bg-white"
+              >
+                {storageSites.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#6B6A65] mb-1">
                 Cuvée *
               </label>
               <select
@@ -700,6 +918,69 @@ export const StockView: React.FC<StockViewProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+      {/* Receive Lot Site Picker Modal */}
+      {receivingLot && (
+        <div className="fixed inset-0 bg-black/45 z-50 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E5E4DF] rounded-xl w-full max-w-md p-6 space-y-4 text-sm">
+            <div className="flex items-center justify-between pb-3 border-b border-[#E5E4DF]">
+              <h3 className="font-serif text-xl font-semibold">
+                Réceptionner le lot {receivingLot.referenceFacture}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setReceivingLot(null)}
+                className="p-1 text-[#6B6A65] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-[#6B6A65]">
+              Indiquez le lieu de stockage où ces{' '}
+              <strong className="text-[#18181B]">
+                {receivingLot.qteCommandee} bouteilles
+              </strong>{' '}
+              viennent d’être réceptionnées :
+            </p>
+            <div>
+              <label className="block text-xs font-medium text-[#6B6A65] mb-1">
+                Lieu de réception
+              </label>
+              <select
+                value={receiveSiteId}
+                onChange={(e) => setReceiveSiteId(e.target.value)}
+                className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg bg-white"
+              >
+                {storageSites.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                    {s.providerName ? ` (${s.providerName})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#E5E4DF]">
+              <button
+                type="button"
+                onClick={() => setReceivingLot(null)}
+                className="px-4 py-2 rounded-lg border border-[#E5E4DF] cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const id = receivingLot.id;
+                  setReceivingLot(null);
+                  await onReceiveLot(id, receiveSiteId);
+                }}
+                className="px-4 py-2 rounded-lg bg-[#15803D] text-white font-medium cursor-pointer"
+              >
+                Confirmer la réception
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -20,11 +20,13 @@ import {
   OrderStatus,
   PaymentMethod,
   PaymentStatus,
+  StorageSite,
   WineCatalogItem,
 } from '../types/wine';
 import {
   formatDateFR,
   formatEUR,
+  getDefaultStorageSiteId,
   getEffectiveOrderPaymentStatus,
   getOrderLineUnpaidTTC,
   maskClientName,
@@ -35,6 +37,7 @@ import {
 interface OrdersViewProps {
   orders: OrderLine[];
   catalog: WineCatalogItem[];
+  storageSites: StorageSite[];
   settings: AppSettings;
   onUpdateOrder: (order: OrderLine) => Promise<void>;
   onDeleteOrder: (orderId: string) => Promise<void>;
@@ -66,6 +69,7 @@ const DELIVERY_LABEL: Record<DeliveryMode, string> = {
 export const OrdersView: React.FC<OrdersViewProps> = ({
   orders,
   catalog,
+  storageSites,
   settings,
   onUpdateOrder,
   onDeleteOrder,
@@ -73,6 +77,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   onOpenImportHelloAsso,
   onOpenNewDirectOrder,
 }) => {
+  const defaultSiteId = getDefaultStorageSiteId(storageSites);
+  const siteMap = useMemo(
+    () => new Map(storageSites.map((s) => [s.id, s])),
+    [storageSites]
+  );
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<
     'all' | OrderStatus | 'impayes'
@@ -122,7 +131,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         if (!q) return true;
         const cat = catalogMap.get(o.catalogId);
         const hay = normalizeSearchText(
-          `${o.refCommande} ${o.invoiceNumber ?? ''} ${o.nomClient} ${o.prenomClient} ${o.emailClient} ${o.produitLabel} ${cat?.domaine ?? ''} ${o.trackingNumber ?? ''} ${o.vente}`
+          `${o.refCommande} ${o.invoiceNumber ?? ''} ${o.nomClient} ${o.prenomClient} ${o.emailClient} ${o.produitLabel} ${cat?.domaine ?? ''} ${o.trackingNumber ?? ''} ${o.deliveryAddress ?? ''} ${o.vente}`
         );
         return hay.includes(q);
       })
@@ -148,12 +157,15 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
       'StatutPaiement',
       'ModePaiement',
       'ModeLivraison',
+      'LieuStockage',
+      'AdresseLivraison',
       'Transporteur',
       'Tracking',
     ];
     const rows = filtered.map((o) => {
       const cat = catalogMap.get(o.catalogId);
       const paySt = getEffectiveOrderPaymentStatus(o);
+      const siteName = siteMap.get(o.storageSiteId ?? defaultSiteId)?.name ?? '';
       return [
         o.date,
         o.refCommande,
@@ -172,6 +184,8 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
         paySt,
         o.paymentMethod ?? '',
         o.deliveryMode ?? 'remise_main',
+        siteName,
+        o.deliveryAddress ?? '',
         o.carrier ?? '',
         o.trackingNumber ?? '',
       ]
@@ -434,6 +448,15 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                         {DELIVERY_LABEL[o.deliveryMode ?? 'remise_main']}
                         {o.trackingNumber ? ` · ${o.trackingNumber}` : ''}
                       </div>
+                      {(o.deliveryAddress || o.storageSiteId) && (
+                        <div className="text-[10px] text-[#6B6A65] truncate max-w-[200px]">
+                          {o.storageSiteId
+                            ? siteMap.get(o.storageSiteId)?.name
+                            : ''}
+                          {o.storageSiteId && o.deliveryAddress ? ' · ' : ''}
+                          {o.deliveryAddress ?? ''}
+                        </div>
+                      )}
                     </td>
 
                     <td className="py-2.5 px-4 text-right whitespace-nowrap">
@@ -699,7 +722,28 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                   className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg font-mono text-xs"
                 />
               </div>
-              <div className="col-span-2">
+              <div>
+                <label className="block text-xs font-medium text-[#6B6A65] mb-1">
+                  Lieu de sortie / prélèvement
+                </label>
+                <select
+                  value={editingOrder.storageSiteId ?? defaultSiteId}
+                  onChange={(e) =>
+                    setEditingOrder({
+                      ...editingOrder,
+                      storageSiteId: e.target.value || undefined,
+                    })
+                  }
+                  className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg bg-white"
+                >
+                  {storageSites.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
                 <label className="block text-xs font-medium text-[#6B6A65] mb-1">
                   Adresse de livraison
                 </label>
@@ -711,6 +755,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                       deliveryAddress: e.target.value || undefined,
                     })
                   }
+                  placeholder="Rue, Code postal, Ville…"
                   className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg"
                 />
               </div>
@@ -779,7 +824,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               <div className="flex justify-between items-start border-b border-[#E5E4DF] pb-4">
                 <div>
                   <h2 className="font-serif text-2xl font-semibold text-[#721C24]">
-                    {settings.companyName || "Le Bon Grain d'Ivresse"}
+                    {settings.companyName || "Le Bon Grain de l'Ivresse"}
                   </h2>
                   <p className="text-xs text-[#6B6A65] mt-1">
                     {settings.companyAddress}

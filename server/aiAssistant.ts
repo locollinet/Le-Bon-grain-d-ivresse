@@ -240,7 +240,7 @@ export function buildSystemPrompt(
   contextSnapshot?: string
 ): string {
   const todayIso = new Date().toISOString().slice(0, 10);
-  const commonHeader = `Tu es l'assistant métier IA intégré à "Le Bon Grain d'Ivresse" (négoce en vin de Romain Becker & Alice : ventes Club, WhatsApp, HelloAsso, achats en avance et allocations).
+  const commonHeader = `Tu es l'assistant métier IA intégré à "Le Bon Grain de l'Ivresse" (négoce en vin de Romain Becker & Alice : ventes Club, WhatsApp, HelloAsso, achats en avance et allocations).
 Contexte actif :
 - Date du jour : ${todayIso} (résous "ce mois-ci", "mois dernier", "depuis 60 jours", etc. à partir de cette date)
 - Onglet affiché : "${scope.activeTab}"

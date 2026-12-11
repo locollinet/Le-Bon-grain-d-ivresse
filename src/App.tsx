@@ -41,6 +41,7 @@ import {
   createInviteDoc,
   createPurchaseOrderDoc,
   createStockAdjustmentDoc,
+  createStockTransferDoc,
   deleteAssistantThreadDoc,
   deleteCampaignDoc,
   deleteCatalogDoc,
@@ -53,6 +54,8 @@ import {
   deleteOrderDoc,
   deletePurchaseOrderDoc,
   deleteStockAdjustmentDoc,
+  deleteStockTransferDoc,
+  deleteStorageSiteDoc,
   ensureWorkspaceAccess,
   nowIso,
   removeMemberDoc,
@@ -70,10 +73,12 @@ import {
   upsertCustomerDoc,
   upsertDomainDoc,
   upsertExpenseDoc,
+  upsertExpensesBatch,
   upsertLotDoc,
   upsertLotsBatch,
   upsertOrderDoc,
   upsertOrdersBatch,
+  upsertStorageSiteDoc,
   type WorkspaceSeedBundle,
 } from './services/workspaceStore';
 import type {
@@ -87,6 +92,8 @@ import type {
   OrderLine,
   SalesCampaign,
   StockAdjustment,
+  StockTransfer,
+  StorageSite,
   SupplierLot,
   SupplierPurchaseOrder,
   WineCatalogItem,
@@ -95,6 +102,7 @@ import type {
 } from './types/wine';
 import {
   DEFAULT_SETTINGS,
+  DEFAULT_STORAGE_SITES,
   DEMO_EXTRA_LOTS,
   INITIAL_CAMPAIGNS,
   INITIAL_CATALOG,
@@ -123,7 +131,11 @@ import { SettingsView } from './components/SettingsView';
 import { ImportHelloAssoModal } from './components/ImportHelloAssoModal';
 import { NewDirectOrderModal } from './components/NewDirectOrderModal';
 import { NewSupplierLotModal } from './components/NewSupplierLotModal';
-import { InvoiceAIModal } from './components/InvoiceAIModal';
+import {
+  InvoiceAIModal,
+  type PaymentReconciliationPayload,
+} from './components/InvoiceAIModal';
+import { StockTransferModal } from './components/StockTransferModal';
 import { AssistantPanel } from './modules/assistant/AssistantPanel';
 import type { AssistantAction, AssistantThread, CatalogItemPrefill, DirectOrderPrefill, SupplierLotPrefill } from './modules/assistant/types';
 
@@ -280,6 +292,8 @@ export default function App() {
   const [purchaseOrders, setPurchaseOrders] = useState<SupplierPurchaseOrder[]>([]);
   const [campaigns, setCampaigns] = useState<SalesCampaign[]>([]);
   const [expenses, setExpenses] = useState<OperatingExpense[]>([]);
+  const [storageSites, setStorageSites] = useState<StorageSite[]>(DEFAULT_STORAGE_SITES);
+  const [stockTransfers, setStockTransfers] = useState<StockTransfer[]>([]);
   const [assistantThreads, setAssistantThreads] = useState<AssistantThread[]>([]);
 
   // --- UI State ---
@@ -288,6 +302,10 @@ export default function App() {
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [invoiceAIModalOpen, setInvoiceAIModalOpen] = useState(false);
+  const [invoiceAIHint, setInvoiceAIHint] = useState<
+    'auto' | 'achat' | 'vente' | 'charge' | 'paiement'
+  >('auto');
+  const [transferModalOpen, setTransferModalOpen] = useState(false);
   const [directOrderModalOpen, setDirectOrderModalOpen] = useState(false);
   const [directOrderPrefill, setDirectOrderPrefill] =
     useState<DirectOrderPrefill | null>(null);
@@ -379,6 +397,8 @@ export default function App() {
       onPurchaseOrders: setPurchaseOrders,
       onCampaigns: setCampaigns,
       onExpenses: setExpenses,
+      onStorageSites: setStorageSites,
+      onStockTransfers: setStockTransfers,
       onInitialLoadDone: () => setInitialLoadDone(true),
       onError: (err) => {
         console.error('Firestore listener error:', err);
@@ -421,8 +441,16 @@ export default function App() {
   const legacyLocal = useMemo(() => readLegacyLocalData(), []);
 
   const stockRows = useMemo(
-    () => computeStockSummaries(catalog, lots, orders, stockAdjustments),
-    [catalog, lots, orders, stockAdjustments]
+    () =>
+      computeStockSummaries(
+        catalog,
+        lots,
+        orders,
+        stockAdjustments,
+        stockTransfers,
+        storageSites
+      ),
+    [catalog, lots, orders, stockAdjustments, stockTransfers, storageSites]
   );
 
   const catalogMap = useMemo(
@@ -746,6 +774,7 @@ export default function App() {
           catalogId: line.catalogId,
           domaineId: po.domaineId,
           purchaseOrderId: po.id,
+          storageSiteId: po.deliverySiteId,
           dateAchat: po.date,
           typeAchat: 'allocation',
           qteCommandee: line.qte,
@@ -806,7 +835,7 @@ export default function App() {
     );
   };
 
-  const handleReceiveLot = async (lotId: string) => {
+  const handleReceiveLot = async (lotId: string, storageSiteId?: string) => {
     const targetLot = lots.find((l) => l.id === lotId);
     if (!targetLot) return;
 
@@ -816,6 +845,7 @@ export default function App() {
     await runAction(async () => {
       await upsertLotDoc({
         ...targetLot,
+        storageSiteId: storageSiteId ?? targetLot.storageSiteId,
         qteRecue: nextReceived,
         statutLot: 'recu_cave',
       });
@@ -885,6 +915,71 @@ export default function App() {
     await runAction(
       () => deleteStockAdjustmentDoc(adjId),
       'Mouvement supprimé du journal.'
+    );
+  };
+
+  const handleSaveStorageSite = async (site: StorageSite) => {
+    await runAction(
+      () => upsertStorageSiteDoc(site),
+      `Lieu de stockage « ${site.name} » enregistré.`
+    );
+  };
+
+  const handleDeleteStorageSite = async (siteId: string) => {
+    await runAction(
+      () => deleteStorageSiteDoc(siteId),
+      'Lieu de stockage supprimé.'
+    );
+  };
+
+  const handleCreateStockTransfer = async (
+    transfer: StockTransfer,
+    createTransportExpense: boolean
+  ) => {
+    await runAction(async () => {
+      let linkedExpenseId: string | undefined;
+      if (
+        createTransportExpense &&
+        transfer.transportCostHT &&
+        transfer.transportCostHT > 0 &&
+        firebaseUser
+      ) {
+        const ts = nowIso();
+        const fromName =
+          storageSites.find((s) => s.id === transfer.fromSiteId)?.name ?? '';
+        const toName =
+          storageSites.find((s) => s.id === transfer.toSiteId)?.name ?? '';
+        const expId = `exp_tr_${Date.now()}`;
+        const exp: OperatingExpense = {
+          id: expId,
+          date: transfer.date,
+          category: 'transport',
+          label: `Transfert stock ${fromName} → ${toName} (${transfer.referenceDoc})`,
+          invoiceNumber: transfer.referenceDoc,
+          amountHT: transfer.transportCostHT,
+          tvaRatePct: 20,
+          paymentStatus: 'non_paye',
+          storageSiteId: transfer.toSiteId,
+          notes: transfer.notes,
+          createdByUid: firebaseUser.uid,
+          createdAt: ts,
+          updatedAt: ts,
+        };
+        await upsertExpenseDoc(exp);
+        linkedExpenseId = expId;
+      }
+
+      await createStockTransferDoc({
+        ...transfer,
+        linkedExpenseId,
+      });
+    }, `Transfert inter-sites enregistré (${transfer.totalBottles} btl).`);
+  };
+
+  const handleDeleteStockTransfer = async (transferId: string) => {
+    await runAction(
+      () => deleteStockTransferDoc(transferId),
+      'Transfert inter-sites supprimé.'
     );
   };
 
@@ -991,6 +1086,78 @@ export default function App() {
       }
       notify(summaryText);
       setActiveTab('orders');
+    });
+  };
+
+  const handleApplyInvoiceCharge = async (
+    expense: OperatingExpense,
+    summaryText: string
+  ) => {
+    await runAction(async () => {
+      await upsertExpenseDoc(expense);
+      notify(summaryText);
+      setActiveTab('finance');
+    });
+  };
+
+  const handleApplyPaymentReconciliation = async (
+    payload: PaymentReconciliationPayload
+  ) => {
+    await runAction(async () => {
+      if (payload.lotIds.length > 0) {
+        const lotSet = new Set(payload.lotIds);
+        const updatedLots = lots
+          .filter((l) => lotSet.has(l.id))
+          .map((l) => ({
+            ...l,
+            paymentStatus: 'paye' as const,
+            paidAt: payload.paidAt,
+          }));
+        if (updatedLots.length > 0) await upsertLotsBatch(updatedLots);
+      }
+
+      const orderRefSet = new Set(payload.orderRefs);
+      if (payload.invoiceIds.length > 0) {
+        const invSet = new Set(payload.invoiceIds);
+        for (const inv of invoices) {
+          if (!invSet.has(inv.id)) continue;
+          await updateFiscalDocumentDoc({
+            ...inv,
+            paymentStatus: 'paye',
+            paymentMethod: payload.paymentMethod,
+            paidAt: payload.paidAt,
+          });
+          if (inv.refCommande) orderRefSet.add(inv.refCommande);
+        }
+      }
+
+      if (orderRefSet.size > 0) {
+        const updatedOrders = orders
+          .filter((o) => orderRefSet.has(o.refCommande) && o.statut !== 'annule')
+          .map((o) => ({
+            ...o,
+            paymentStatus: 'paye' as const,
+            paymentMethod: payload.paymentMethod,
+            paidAt: payload.paidAt,
+            amountPaidTTC: o.prixUnitaireTTC * o.qte + (o.shippingFeeClientTTC ?? 0),
+          }));
+        if (updatedOrders.length > 0) await upsertOrdersBatch(updatedOrders);
+      }
+
+      if (payload.expenseIds.length > 0) {
+        const expSet = new Set(payload.expenseIds);
+        const updatedExpenses = expenses
+          .filter((e) => expSet.has(e.id))
+          .map((e) => ({
+            ...e,
+            paymentStatus: 'paye' as const,
+            paymentMethod: payload.paymentMethod,
+            paidAt: payload.paidAt,
+          }));
+        if (updatedExpenses.length > 0) await upsertExpensesBatch(updatedExpenses);
+      }
+
+      notify(payload.summaryText);
     });
   };
 
@@ -1177,6 +1344,21 @@ export default function App() {
     );
   };
 
+  const handleToggleExpensePayment = async (expense: OperatingExpense) => {
+    const nextStatus = expense.paymentStatus === 'paye' ? 'non_paye' : 'paye';
+    await runAction(
+      () =>
+        upsertExpenseDoc({
+          ...expense,
+          paymentStatus: nextStatus,
+          paidAt: nextStatus === 'paye' ? nowIso().slice(0, 10) : undefined,
+        }),
+      nextStatus === 'paye'
+        ? `Charge « ${expense.label} » marquée réglée.`
+        : `Charge « ${expense.label} » repassée en à payer.`
+    );
+  };
+
   const handleDeleteExpense = async (expenseId: string) => {
     await runAction(() => deleteExpenseDoc(expenseId), 'Charge supprimée.');
   };
@@ -1227,6 +1409,8 @@ export default function App() {
       purchaseOrders,
       campaigns,
       expenses,
+      storageSites,
+      stockTransfers,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json;charset=utf-8',
@@ -1450,11 +1634,11 @@ export default function App() {
           >
             <img
               src="/logo-lbg.png"
-              alt="Logo Le Bon Grain d’Ivresse"
+              alt="Logo Le Bon Grain de l’Ivresse"
               className="w-9 h-9 rounded-lg object-cover border border-[#E5E4DF] shadow-xs shrink-0"
             />
             <span className="font-display text-lg font-semibold tracking-tight text-[#141413] truncate">
-              Le Bon Grain d’Ivresse
+              Le Bon Grain de l’Ivresse
             </span>
           </button>
           <button
@@ -1574,12 +1758,12 @@ export default function App() {
             </button>
             <img
               src="/logo-lbg.png"
-              alt="Le Bon Grain d’Ivresse"
+              alt="Le Bon Grain de l’Ivresse"
               className="w-7 h-7 rounded-md object-cover border border-[#E5E4DF] lg:hidden shrink-0"
             />
             <div className="flex items-center gap-2 text-sm truncate">
               <span className="text-[#6B6B66] hidden sm:inline whitespace-nowrap">
-                {settings.companyName || 'Le Bon Grain d’Ivresse'}
+                {settings.companyName || 'Le Bon Grain de l’Ivresse'}
               </span>
               <span aria-hidden="true" className="text-[#C7C5BE] hidden sm:inline">
                 /
@@ -1592,7 +1776,10 @@ export default function App() {
 
           <div className="flex items-center gap-2 shrink-0">
             <button
-              onClick={() => setInvoiceAIModalOpen(true)}
+              onClick={() => {
+                setInvoiceAIHint('auto');
+                setInvoiceAIModalOpen(true);
+              }}
               className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 text-xs font-medium text-[#141413] bg-[#FAF9F7] hover:bg-[#ECEAE4] border border-[#D8D6D0] rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <Sparkles className="w-3.5 h-3.5 text-[#721C24]" />
@@ -1661,6 +1848,8 @@ export default function App() {
               stockRows={stockRows}
               lots={lots}
               adjustments={stockAdjustments}
+              transfers={stockTransfers}
+              storageSites={storageSites}
               catalog={catalog}
               currentUserUid={firebaseUser.uid}
               isAdmin={currentMember.role === 'admin'}
@@ -1673,11 +1862,16 @@ export default function App() {
               onDeleteLot={handleDeleteLot}
               onAddAdjustment={handleAddAdjustment}
               onDeleteAdjustment={handleDeleteAdjustment}
+              onDeleteTransfer={handleDeleteStockTransfer}
               onOpenNewLotModal={() => {
                 setEditingLot(null);
                 setSupplierLotModalOpen(true);
               }}
-              onOpenInvoiceAI={() => setInvoiceAIModalOpen(true)}
+              onOpenInvoiceAI={() => {
+                setInvoiceAIHint('auto');
+                setInvoiceAIModalOpen(true);
+              }}
+              onOpenTransferModal={() => setTransferModalOpen(true)}
             />
           )}
 
@@ -1688,6 +1882,7 @@ export default function App() {
               stockRows={stockRows}
               lots={lots}
               purchaseOrders={purchaseOrders}
+              storageSites={storageSites}
               settings={settings}
               currentUserUid={firebaseUser.uid}
               onSaveDomain={handleSaveDomain}
@@ -1702,6 +1897,7 @@ export default function App() {
             <OrdersView
               orders={orders}
               catalog={catalog}
+              storageSites={storageSites}
               settings={settings}
               onUpdateOrder={handleUpdateOrder}
               onDeleteOrder={handleDeleteOrder}
@@ -1717,13 +1913,19 @@ export default function App() {
               catalog={catalog}
               lots={lots}
               stockRows={stockRows}
+              storageSites={storageSites}
               adjustments={stockAdjustments}
               expenses={expenses}
               invoices={invoices}
               settings={settings}
               currentUserUid={firebaseUser.uid}
               onSaveExpense={handleSaveExpense}
+              onToggleExpensePayment={handleToggleExpensePayment}
               onDeleteExpense={handleDeleteExpense}
+              onOpenInvoiceAICharge={() => {
+                setInvoiceAIHint('charge');
+                setInvoiceAIModalOpen(true);
+              }}
             />
           )}
 
@@ -1775,11 +1977,14 @@ export default function App() {
           {activeTab === 'settings' && (
             <SettingsView
               settings={settings}
+              storageSites={storageSites}
               members={members}
               invites={invites}
               currentMember={currentMember}
               isDemoActive={isDemoActive}
               onSaveSettings={handleSaveSettings}
+              onSaveStorageSite={handleSaveStorageSite}
+              onDeleteStorageSite={handleDeleteStorageSite}
               onCreateInvite={handleCreateInvite}
               onDeleteInvite={handleDeleteInvite}
               onUpdateMemberRole={handleUpdateMemberRole}
@@ -1807,7 +2012,14 @@ export default function App() {
       <InvoiceAIModal
         isOpen={invoiceAIModalOpen}
         onClose={() => setInvoiceAIModalOpen(false)}
+        initialDirectionHint={invoiceAIHint}
         catalog={catalog}
+        storageSites={storageSites}
+        lots={lots}
+        orders={orders}
+        invoices={invoices}
+        expenses={expenses}
+        currentUserUid={firebaseUser.uid}
         existingInvoiceRefs={existingInvoiceRefs}
         onApplyAchat={(newLots, newCat, summary) => {
           void handleApplyInvoiceAchat(newLots, newCat, summary);
@@ -1815,12 +2027,31 @@ export default function App() {
         onApplyVente={(newOrders, newCat, summary) => {
           void handleApplyInvoiceVente(newOrders, newCat, summary);
         }}
+        onApplyCharge={(exp, summary) => {
+          void handleApplyInvoiceCharge(exp, summary);
+        }}
+        onApplyPaymentReconciliation={(payload) => {
+          void handleApplyPaymentReconciliation(payload);
+        }}
       />
+
+      {transferModalOpen && (
+        <StockTransferModal
+          isOpen={transferModalOpen}
+          onClose={() => setTransferModalOpen(false)}
+          catalog={catalog}
+          stockRows={stockRows}
+          storageSites={storageSites}
+          currentUserUid={firebaseUser.uid}
+          onCreateTransfer={handleCreateStockTransfer}
+        />
+      )}
 
       {directOrderModalOpen && (
         <NewDirectOrderModal
           catalog={catalog}
           stockRows={stockRows}
+          storageSites={storageSites}
           customers={customerSummaries}
           settings={settings}
           initialPrefill={directOrderPrefill}
@@ -1835,6 +2066,7 @@ export default function App() {
       {supplierLotModalOpen && (
         <NewSupplierLotModal
           catalog={catalog}
+          storageSites={storageSites}
           initialLot={editingLot}
           initialPrefill={supplierLotPrefill}
           onClose={() => {
@@ -1873,6 +2105,8 @@ export default function App() {
           settings,
           activeTab,
           adjustments: stockAdjustments,
+          stockTransfers,
+          storageSites,
           customerProfiles,
           domains,
           purchaseOrders,

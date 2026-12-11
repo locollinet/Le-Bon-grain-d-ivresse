@@ -22,6 +22,8 @@ import type {
   OrderLine,
   SalesCampaign,
   StockAdjustment,
+  StockTransfer,
+  StorageSite,
   SupplierLot,
   SupplierPurchaseOrder,
   WineCatalogItem,
@@ -33,7 +35,7 @@ import type {
   AssistantThread,
   ChatMessage,
 } from '../modules/assistant/types';
-import { DEFAULT_SETTINGS } from '../data/seedData';
+import { DEFAULT_SETTINGS, DEFAULT_STORAGE_SITES } from '../data/seedData';
 
 export const WORKSPACE_ID = 'lbg-main';
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'locollinet@gmail.com';
@@ -142,7 +144,7 @@ export async function ensureWorkspaceAccess(
       if (!wsSnap.exists()) {
         isNewWorkspace = true;
         await setDoc(wsRef, {
-          name: "Le Bon Grain d'Ivresse",
+          name: "Le Bon Grain de l'Ivresse",
           ownerUid: user.uid,
           ownerEmail: emailLower,
           createdAt: ts,
@@ -248,6 +250,8 @@ export interface WorkspaceCallbacks {
   onPurchaseOrders: (purchaseOrders: SupplierPurchaseOrder[]) => void;
   onCampaigns: (campaigns: SalesCampaign[]) => void;
   onExpenses: (expenses: OperatingExpense[]) => void;
+  onStorageSites: (storageSites: StorageSite[]) => void;
+  onStockTransfers: (stockTransfers: StockTransfer[]) => void;
   onInitialLoadDone: () => void;
   onError: (err: Error) => void;
 }
@@ -270,6 +274,8 @@ export function subscribeWorkspaceData(
     'purchaseOrders',
     'campaigns',
     'expenses',
+    'storageSites',
+    'stockTransfers',
   ]);
   if (isAdmin) pending.add('invites');
 
@@ -299,10 +305,17 @@ export function subscribeWorkspaceData(
           const data = snap.data() as Record<string, unknown>;
           const { workspaceId: _ws, ...rest } = data;
           void _ws;
-          callbacks.onSettings({
+          const merged: AppSettings = {
             ...DEFAULT_SETTINGS,
             ...(rest as Partial<AppSettings>),
-          });
+          };
+          if (
+            merged.companyName === "Le Bon Grain d'Ivresse" ||
+            merged.companyName === 'Le Bon Grain d’Ivresse'
+          ) {
+            merged.companyName = "Le Bon Grain de l'Ivresse";
+          }
+          callbacks.onSettings(merged);
         } else {
           callbacks.onSettings(DEFAULT_SETTINGS);
         }
@@ -351,6 +364,10 @@ export function subscribeWorkspaceData(
   subList<SupplierPurchaseOrder>('purchaseOrders', callbacks.onPurchaseOrders);
   subList<SalesCampaign>('campaigns', callbacks.onCampaigns);
   subList<OperatingExpense>('expenses', callbacks.onExpenses);
+  subList<StorageSite>('storageSites', (items) => {
+    callbacks.onStorageSites(items.length > 0 ? items : DEFAULT_STORAGE_SITES);
+  });
+  subList<StockTransfer>('stockTransfers', callbacks.onStockTransfers);
 
   return () => {
     for (const u of unsubs) u();
@@ -380,6 +397,7 @@ function serializeSettings(settings: AppSettings) {
     companyLegalForm: settings.companyLegalForm?.slice(0, 120),
     companyCapital: settings.companyCapital?.slice(0, 80),
     companyAddress: settings.companyAddress?.slice(0, 300),
+    defaultDeliveryAddress: settings.defaultDeliveryAddress?.slice(0, 300),
     companySiret: settings.companySiret?.slice(0, 60),
     companyRcs: settings.companyRcs?.slice(0, 120),
     companyVatNumber: settings.companyVatNumber?.slice(0, 60),
@@ -466,6 +484,7 @@ function serializeLot(lot: SupplierLot) {
       catalogId: sanitizeId(lot.catalogId, 'cat'),
       domaineId: lot.domaineId ? sanitizeId(lot.domaineId, 'dom') : undefined,
       purchaseOrderId: lot.purchaseOrderId ? sanitizeId(lot.purchaseOrderId, 'po') : undefined,
+      storageSiteId: lot.storageSiteId ? sanitizeId(lot.storageSiteId, 'site') : undefined,
       dateAchat: (lot.dateAchat || new Date().toISOString().slice(0, 10)).slice(0, 40),
       typeAchat: lot.typeAchat,
       qteCommandee: Math.max(0, Number(lot.qteCommandee) || 0),
@@ -493,6 +512,7 @@ function serializeStockAdjustment(adj: StockAdjustment) {
       id,
       workspaceId: WORKSPACE_ID,
       catalogId: sanitizeId(adj.catalogId, 'cat'),
+      storageSiteId: adj.storageSiteId ? sanitizeId(adj.storageSiteId, 'site') : undefined,
       date: adj.date.slice(0, 40),
       reason: adj.reason,
       qtyDelta: Number(adj.qtyDelta) || 0,
@@ -577,6 +597,7 @@ function serializeOrder(order: OrderLine) {
       carrier: order.carrier?.slice(0, 80),
       trackingNumber: order.trackingNumber?.slice(0, 120),
       deliveryAddress: order.deliveryAddress?.slice(0, 300),
+      storageSiteId: order.storageSiteId ? sanitizeId(order.storageSiteId, 'site') : undefined,
       codePromo: order.codePromo?.slice(0, 80),
       discountTTC:
         order.discountTTC !== undefined && Number.isFinite(order.discountTTC)
@@ -636,6 +657,8 @@ function serializePurchaseOrder(po: SupplierPurchaseOrder) {
       domaineName: po.domaineName.slice(0, 160),
       date: po.date.slice(0, 40),
       expectedDeliveryDate: po.expectedDeliveryDate?.slice(0, 40),
+      deliverySiteId: po.deliverySiteId ? sanitizeId(po.deliverySiteId, 'site') : undefined,
+      deliveryAddress: po.deliveryAddress?.slice(0, 300),
       statut: po.statut,
       lines: po.lines.slice(0, 100),
       totalBottles: Math.max(1, Math.round(Number(po.totalBottles) || 1)),
@@ -682,12 +705,89 @@ function serializeExpense(e: OperatingExpense) {
       category: e.category,
       label: e.label.trim().slice(0, 200) || 'Charge',
       supplier: e.supplier?.slice(0, 160),
+      invoiceNumber: e.invoiceNumber?.slice(0, 120),
       amountHT: Math.max(0, Number(e.amountHT) || 0),
       tvaRatePct: Math.min(100, Math.max(0, Number(e.tvaRatePct) || 0)),
+      paymentStatus: e.paymentStatus,
+      paymentDueDate: e.paymentDueDate?.slice(0, 40),
+      paidAt: e.paidAt?.slice(0, 40),
+      paymentMethod: e.paymentMethod?.slice(0, 30),
+      storageSiteId: e.storageSiteId ? sanitizeId(e.storageSiteId, 'site') : undefined,
       notes: e.notes?.slice(0, 500),
       createdByUid: e.createdByUid.slice(0, 128),
       createdAt: (e.createdAt || nowIso()).slice(0, 40),
       updatedAt: nowIso(),
+    }),
+  };
+}
+
+function serializeStorageSite(site: StorageSite) {
+  const id = sanitizeId(site.id, 'site');
+  return {
+    id,
+    payload: stripUndefined({
+      id,
+      workspaceId: WORKSPACE_ID,
+      name: site.name.trim().slice(0, 160) || 'Site de stockage',
+      kind: site.kind || 'propre',
+      isBilled: Boolean(site.isBilled),
+      providerName: site.providerName?.slice(0, 160),
+      deliveryAddress: site.deliveryAddress?.slice(0, 300),
+      contactName: site.contactName?.slice(0, 120),
+      contactPhone: site.contactPhone?.slice(0, 60),
+      contactEmail: site.contactEmail?.slice(0, 200),
+      billingModel: site.billingModel || (site.isBilled ? 'par_bouteille_mois' : 'gratuit'),
+      monthlyFeeHT:
+        site.monthlyFeeHT !== undefined && Number.isFinite(site.monthlyFeeHT)
+          ? Math.max(0, site.monthlyFeeHT)
+          : undefined,
+      unitMonthlyRateHT:
+        site.unitMonthlyRateHT !== undefined && Number.isFinite(site.unitMonthlyRateHT)
+          ? Math.max(0, site.unitMonthlyRateHT)
+          : undefined,
+      isDefault: Boolean(site.isDefault),
+      active: site.active !== false,
+      notes: site.notes?.slice(0, 600),
+      updatedAt: nowIso(),
+    }),
+  };
+}
+
+function serializeStockTransfer(tr: StockTransfer) {
+  const id = sanitizeId(tr.id, 'tr');
+  const lines = tr.lines
+    .filter((l) => l.qty > 0)
+    .slice(0, 100)
+    .map((l) => ({
+      catalogId: sanitizeId(l.catalogId, 'cat'),
+      domaine: (l.domaine || '').slice(0, 160),
+      cuvee: (l.cuvee || '').slice(0, 200),
+      qty: Math.max(1, Math.round(Number(l.qty) || 1)),
+    }));
+  const totalBottles = Math.max(
+    1,
+    lines.reduce((s, l) => s + l.qty, 0)
+  );
+  return {
+    id,
+    payload: stripUndefined({
+      id,
+      workspaceId: WORKSPACE_ID,
+      date: (tr.date || new Date().toISOString().slice(0, 10)).slice(0, 40),
+      fromSiteId: sanitizeId(tr.fromSiteId, 'site'),
+      toSiteId: sanitizeId(tr.toSiteId, 'site'),
+      referenceDoc: (tr.referenceDoc || id).slice(0, 120),
+      lines,
+      totalBottles,
+      transportCostHT:
+        tr.transportCostHT !== undefined && Number.isFinite(tr.transportCostHT) && tr.transportCostHT >= 0
+          ? tr.transportCostHT
+          : undefined,
+      linkedExpenseId: tr.linkedExpenseId ? sanitizeId(tr.linkedExpenseId, 'exp') : undefined,
+      source: tr.source === 'pdf_ia' ? 'pdf_ia' : 'manual',
+      notes: tr.notes?.slice(0, 600),
+      createdByUid: tr.createdByUid.slice(0, 128),
+      createdAt: (tr.createdAt || nowIso()).slice(0, 40),
     }),
   };
 }
@@ -889,6 +989,42 @@ export async function deleteExpenseDoc(expenseId: string): Promise<void> {
     await deleteDoc(wsDoc('expenses', id));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `workspaces/${WORKSPACE_ID}/expenses/${id}`);
+  }
+}
+
+export async function upsertStorageSiteDoc(site: StorageSite): Promise<void> {
+  const { id, payload } = serializeStorageSite(site);
+  try {
+    await setDoc(wsDoc('storageSites', id), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `workspaces/${WORKSPACE_ID}/storageSites/${id}`);
+  }
+}
+
+export async function deleteStorageSiteDoc(siteId: string): Promise<void> {
+  const id = sanitizeId(siteId, 'site');
+  try {
+    await deleteDoc(wsDoc('storageSites', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `workspaces/${WORKSPACE_ID}/storageSites/${id}`);
+  }
+}
+
+export async function createStockTransferDoc(tr: StockTransfer): Promise<void> {
+  const { id, payload } = serializeStockTransfer(tr);
+  try {
+    await setDoc(wsDoc('stockTransfers', id), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `workspaces/${WORKSPACE_ID}/stockTransfers/${id}`);
+  }
+}
+
+export async function deleteStockTransferDoc(transferId: string): Promise<void> {
+  const id = sanitizeId(transferId, 'tr');
+  try {
+    await deleteDoc(wsDoc('stockTransfers', id));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `workspaces/${WORKSPACE_ID}/stockTransfers/${id}`);
   }
 }
 
@@ -1116,6 +1252,14 @@ export async function deleteLotsBatch(lotIds: string[]): Promise<void> {
   await commitBatchOps(ops);
 }
 
+export async function upsertExpensesBatch(expenses: OperatingExpense[]): Promise<void> {
+  const ops: BatchOp[] = expenses.map((e) => {
+    const { id, payload } = serializeExpense(e);
+    return { type: 'set', subcollection: 'expenses', docId: id, payload };
+  });
+  await commitBatchOps(ops);
+}
+
 export interface WorkspaceSeedBundle {
   settings?: AppSettings;
   domains?: DomainSupplier[];
@@ -1128,6 +1272,8 @@ export interface WorkspaceSeedBundle {
   stockAdjustments?: StockAdjustment[];
   purchaseOrders?: SupplierPurchaseOrder[];
   invoices?: FiscalDocument[];
+  storageSites?: StorageSite[];
+  stockTransfers?: StockTransfer[];
 }
 
 export async function seedWorkspaceBundle(
@@ -1196,6 +1342,14 @@ export async function seedWorkspaceBundle(
   for (const inv of bundle.invoices ?? []) {
     const { id, payload } = serializeFiscalDocument(inv);
     ops.push({ type: 'set', subcollection: 'invoices', docId: id, payload });
+  }
+  for (const site of bundle.storageSites ?? []) {
+    const { id, payload } = serializeStorageSite(site);
+    ops.push({ type: 'set', subcollection: 'storageSites', docId: id, payload });
+  }
+  for (const tr of bundle.stockTransfers ?? []) {
+    const { id, payload } = serializeStockTransfer(tr);
+    ops.push({ type: 'set', subcollection: 'stockTransfers', docId: id, payload });
   }
 
   await commitBatchOps(ops);

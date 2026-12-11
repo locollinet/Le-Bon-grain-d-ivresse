@@ -6,7 +6,9 @@ import { fileURLToPath } from 'url';
 import {
   isAiConfigured,
   parseInvoiceWithGemini,
+  parseStockTransferWithGemini,
   type ParseInvoiceRequest,
+  type ParseTransferRequest,
 } from './server/gemini.ts';
 import { createAssistantRouter } from './server/aiAssistant.ts';
 import {
@@ -65,6 +67,47 @@ export function createApp() {
             ? err.message
             : "Erreur lors de l'analyse IA de la facture.";
         console.error('[/api/parse-invoice] Error:', err);
+        return res.status(500).json({ error: message });
+      }
+    }
+  );
+
+  // Server-side AI Stock Transfer Document Interpretation Route
+  app.post(
+    '/api/parse-transfer',
+    express.json({ limit: '25mb' }),
+    requireAccessIfConfigured,
+    async (req, res) => {
+      try {
+        const ownerKey = getClientOwnerKey(req);
+        const rate = checkInvoiceRateLimit(ownerKey);
+        if (!rate.allowed) {
+          return res.status(429).json({ error: rate.error });
+        }
+
+        if (!isAiConfigured()) {
+          return res.status(500).json({
+            error:
+              "Clé API Gemini absente côté serveur. Veuillez configurer GEMINI_API_KEY dans les secrets de l'application.",
+          });
+        }
+
+        const body = req.body as ParseTransferRequest;
+        if (!body.fileBase64 && !body.textContent?.trim()) {
+          return res.status(400).json({
+            error:
+              'Veuillez déposer un PDF/image de bon de transfert ou coller le texte du mouvement.',
+          });
+        }
+
+        const parsed = await parseStockTransferWithGemini(body);
+        return res.json(parsed);
+      } catch (err: unknown) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : "Erreur lors de l'analyse IA du bon de transfert.";
+        console.error('[/api/parse-transfer] Error:', err);
         return res.status(500).json({ error: message });
       }
     }

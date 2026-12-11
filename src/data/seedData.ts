@@ -2,12 +2,44 @@ import {
   AppSettings,
   OrderLine,
   SalesCampaign,
+  StorageSite,
   SupplierLot,
   WineCatalogItem,
 } from '../types/wine';
 import { INITIAL_CATALOG } from './seedCatalog';
 
 export { INITIAL_CATALOG };
+
+export const DEFAULT_STORAGE_SITES: StorageSite[] = [
+  {
+    id: 'site_cave_pretee',
+    name: 'Cave prêtée',
+    kind: 'pretee',
+    isBilled: false,
+    providerName: '',
+    deliveryAddress: '',
+    billingModel: 'gratuit',
+    monthlyFeeHT: 0,
+    unitMonthlyRateHT: 0,
+    isDefault: true,
+    active: true,
+    notes: 'Lieu de stockage prêté (sans frais de garde). Adresse modifiable dans Paramètres.',
+  },
+  {
+    id: 'site_prestataire',
+    name: 'Prestataire logistique',
+    kind: 'prestataire',
+    isBilled: true,
+    providerName: '',
+    deliveryAddress: '',
+    billingModel: 'par_bouteille_mois',
+    monthlyFeeHT: 0,
+    unitMonthlyRateHT: 0,
+    isDefault: false,
+    active: true,
+    notes: 'Entrepôt prestataire logistique facturé. Renseignez son nom, adresse et tarif dans Paramètres.',
+  },
+];
 
 export const DEFAULT_SETTINGS: AppSettings = {
   tvaRate: 0.2,
@@ -22,10 +54,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showcaseShowStock: true,
   showcaseShowBenchmark: true,
   showcaseDisplayMode: 'ttc',
-  companyName: "Le Bon Grain d'Ivresse",
+  companyName: "Le Bon Grain de l'Ivresse",
   companyLegalForm: 'SAS',
   companyCapital: '10 000 €',
   companyAddress: 'À renseigner dans Paramètres',
+  defaultDeliveryAddress: '',
   companySiret: '',
   companyRcs: '',
   companyVatNumber: '',

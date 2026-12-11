@@ -32,7 +32,7 @@ export class ErrorBoundary extends React.Component<
         <div className="min-h-screen bg-[#F6F6F4] flex items-center justify-center p-6">
           <div className="max-w-md w-full bg-white border border-[#E5E4DF] rounded-xl p-6 space-y-4 shadow-sm">
             <h1 className="font-display text-2xl font-semibold text-[#141413]">
-              Le Bon Grain d’Ivresse
+              Le Bon Grain de l’Ivresse
             </h1>
             <p className="text-sm text-[#6B6B66]">
               L’écran a rencontré un problème inattendu. Vos données locales sont

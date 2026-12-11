@@ -10,14 +10,21 @@ import {
   PaymentMethod,
   PaymentStatus,
   StockSummaryRow,
+  StorageSite,
   WineCatalogItem,
 } from '../types/wine';
-import { formatEUR, getLogisticsCostHT, normalizeSearchText } from '../utils/wineMath';
+import {
+  formatEUR,
+  getDefaultStorageSiteId,
+  getLogisticsCostHT,
+  normalizeSearchText,
+} from '../utils/wineMath';
 import type { DirectOrderPrefill } from '../modules/assistant/types';
 
 interface NewDirectOrderModalProps {
   catalog: WineCatalogItem[];
   stockRows: StockSummaryRow[];
+  storageSites: StorageSite[];
   customers: CustomerSummary[];
   settings: AppSettings;
   initialPrefill?: DirectOrderPrefill | null;
@@ -35,6 +42,7 @@ interface DraftLine {
 export const NewDirectOrderModal: React.FC<NewDirectOrderModalProps> = ({
   catalog,
   stockRows,
+  storageSites,
   customers,
   settings,
   initialPrefill,
@@ -97,6 +105,9 @@ export const NewDirectOrderModal: React.FC<NewDirectOrderModalProps> = ({
     matchedPrefillCustomer?.shippingAddress ||
       matchedPrefillCustomer?.billingAddress ||
       ''
+  );
+  const [storageSiteId, setStorageSiteId] = useState<string>(
+    getDefaultStorageSiteId(storageSites)
   );
   const [notes, setNotes] = useState(initialPrefill?.notes ?? '');
 
@@ -256,6 +267,7 @@ export const NewDirectOrderModal: React.FC<NewDirectOrderModalProps> = ({
                 ? shippingFeeTTC
                 : undefined,
             deliveryAddress: deliveryAddress.trim() || undefined,
+            storageSiteId: storageSiteId || undefined,
             notes: notes.trim() || undefined,
           };
         });
@@ -602,19 +614,33 @@ export const NewDirectOrderModal: React.FC<NewDirectOrderModalProps> = ({
                 </div>
               )}
 
-              {deliveryMode === 'expedition' && (
-                <div className="sm:col-span-2 lg:col-span-4">
-                  <label className="block text-xs font-medium text-[#6B6A65] mb-1">
-                    Adresse d’expédition
-                  </label>
-                  <input
-                    value={deliveryAddress}
-                    onChange={(e) => setDeliveryAddress(e.target.value)}
-                    placeholder="Rue, Code postal, Ville, instructions…"
-                    className="w-full px-3 py-1.5 border border-[#E5E4DF] rounded-lg text-xs"
-                  />
-                </div>
-              )}
+              <div className="sm:col-span-2 lg:col-span-2">
+                <label className="block text-xs font-medium text-[#6B6A65] mb-1">
+                  Adresse de livraison
+                </label>
+                <input
+                  value={deliveryAddress}
+                  onChange={(e) => setDeliveryAddress(e.target.value)}
+                  placeholder="Rue, Code postal, Ville, instructions…"
+                  className="w-full px-3 py-1.5 border border-[#E5E4DF] rounded-lg text-xs"
+                />
+              </div>
+              <div className="sm:col-span-2 lg:col-span-2">
+                <label className="block text-xs font-medium text-[#6B6A65] mb-1">
+                  Lieu de prélèvement (cave de sortie)
+                </label>
+                <select
+                  value={storageSiteId}
+                  onChange={(e) => setStorageSiteId(e.target.value)}
+                  className="w-full px-3 py-1.5 border border-[#E5E4DF] rounded-lg bg-white text-xs"
+                >
+                  {storageSites.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           )}
 

@@ -159,7 +159,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           </div>
           <div>
             <h1 className="font-serif text-2xl font-semibold leading-tight text-[#18181B]">
-              Le Bon Grain d’Ivresse
+              Le Bon Grain de l’Ivresse
             </h1>
             <p className="text-xs text-[#6B6A65] mt-0.5">
               Négoce, Allocations &amp; Pilotage de Cave · Cloud v2
@@ -470,7 +470,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 Vous êtes connecté en tant que{' '}
                 <strong className="font-mono">{userEmail}</strong>, mais cette
                 adresse ne figure pas encore parmi les membres autorisés de{' '}
-                <strong>Le Bon Grain d’Ivresse</strong>.
+                <strong>Le Bon Grain de l’Ivresse</strong>.
               </p>
             </div>
 

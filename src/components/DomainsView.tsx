@@ -22,6 +22,7 @@ import {
   PurchaseOrderLine,
   PurchaseOrderStatus,
   StockSummaryRow,
+  StorageSite,
   SupplierLot,
   SupplierPurchaseOrder,
   WineCatalogItem,
@@ -30,6 +31,7 @@ import {
   computeNextDocNumber,
   formatDateFR,
   formatEUR,
+  getDefaultStorageSiteId,
   normalizeSearchText,
 } from '../utils/wineMath';
 
@@ -39,6 +41,7 @@ interface DomainsViewProps {
   stockRows: StockSummaryRow[];
   lots: SupplierLot[];
   purchaseOrders: SupplierPurchaseOrder[];
+  storageSites: StorageSite[];
   settings: AppSettings;
   currentUserUid: string;
   onSaveDomain: (domain: DomainSupplier) => Promise<void>;
@@ -64,6 +67,7 @@ export const DomainsView: React.FC<DomainsViewProps> = ({
   stockRows,
   lots,
   purchaseOrders,
+  storageSites,
   settings,
   currentUserUid,
   onSaveDomain,
@@ -94,6 +98,10 @@ export const DomainsView: React.FC<DomainsViewProps> = ({
     }>
   >([]);
   const [poExpectedDate, setPoExpectedDate] = useState('');
+  const [poDeliverySiteId, setPoDeliverySiteId] = useState(
+    getDefaultStorageSiteId(storageSites)
+  );
+  const [poDeliveryAddress, setPoDeliveryAddress] = useState('');
   const [poNotes, setPoNotes] = useState('');
   const [poCreateLots, setPoCreateLots] = useState(true);
   const [poSaving, setPoSaving] = useState(false);
@@ -263,6 +271,12 @@ export const DomainsView: React.FC<DomainsViewProps> = ({
     });
     lines.sort((a, b) => b.deficit - a.deficit || a.cuvee.localeCompare(b.cuvee, 'fr'));
     setPoDraftLines(lines);
+    const defSiteId = getDefaultStorageSiteId(storageSites);
+    const defSite = storageSites.find((s) => s.id === defSiteId);
+    setPoDeliverySiteId(defSiteId);
+    setPoDeliveryAddress(
+      defSite?.deliveryAddress || settings.defaultDeliveryAddress || ''
+    );
     setPoExpectedDate('');
     setPoNotes('');
     setPoCreateLots(true);
@@ -312,6 +326,8 @@ export const DomainsView: React.FC<DomainsViewProps> = ({
         domaineName: activeDomain.profile.nom,
         date: ts.slice(0, 10),
         expectedDeliveryDate: poExpectedDate || undefined,
+        deliverySiteId: poDeliverySiteId || undefined,
+        deliveryAddress: poDeliveryAddress.trim() || undefined,
         statut: 'envoye',
         lines,
         totalBottles: poTotals.totalBottles,
@@ -342,12 +358,18 @@ export const DomainsView: React.FC<DomainsViewProps> = ({
       )
       .join('\n');
 
+    const deliverySite = po.deliverySiteId
+      ? storageSites.find((s) => s.id === po.deliverySiteId)
+      : undefined;
     const text = [
       `BON DE COMMANDE ${po.poNumber}`,
       `Date : ${formatDateFR(po.date)}`,
-      `Émetteur : ${settings.companyName || "Le Bon Grain d'Ivresse"}${settings.companySiret ? ` (SIRET ${settings.companySiret})` : ''}`,
+      `Émetteur : ${settings.companyName || "Le Bon Grain de l'Ivresse"}${settings.companySiret ? ` (SIRET ${settings.companySiret})` : ''}`,
       `Domaine : ${po.domaineName}`,
       po.expectedDeliveryDate ? `Livraison souhaitée : ${formatDateFR(po.expectedDeliveryDate)}` : '',
+      po.deliveryAddress || deliverySite?.deliveryAddress
+        ? `Adresse de livraison : ${deliverySite ? `${deliverySite.name} — ` : ''}${po.deliveryAddress || deliverySite?.deliveryAddress}`
+        : '',
       '',
       'Détail de la commande :',
       linesText,
@@ -356,7 +378,7 @@ export const DomainsView: React.FC<DomainsViewProps> = ({
       po.notes ? `\nNotes : ${po.notes}` : '',
       '',
       `Merci de bien vouloir nous confirmer la disponibilité et nous transmettre la facture proforma.`,
-      `${settings.companyName || "Le Bon Grain d'Ivresse"} · ${settings.companyEmail || ''}`,
+      `${settings.companyName || "Le Bon Grain de l'Ivresse"} · ${settings.companyEmail || ''}`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -1158,6 +1180,32 @@ export const DomainsView: React.FC<DomainsViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
                 <div>
                   <label className="block text-xs font-medium text-[#6B6A65] mb-1">
+                    Site de livraison (cave)
+                  </label>
+                  <select
+                    value={poDeliverySiteId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setPoDeliverySiteId(nextId);
+                      const found = storageSites.find((s) => s.id === nextId);
+                      if (found?.deliveryAddress) {
+                        setPoDeliveryAddress(found.deliveryAddress);
+                      } else if (settings.defaultDeliveryAddress) {
+                        setPoDeliveryAddress(settings.defaultDeliveryAddress);
+                      }
+                    }}
+                    className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg bg-white"
+                  >
+                    {storageSites.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                        {s.providerName ? ` (${s.providerName})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#6B6A65] mb-1">
                     Livraison souhaitée (optionnel)
                   </label>
                   <input
@@ -1167,7 +1215,18 @@ export const DomainsView: React.FC<DomainsViewProps> = ({
                     className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg"
                   />
                 </div>
-                <div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-[#6B6A65] mb-1">
+                    Adresse de livraison (affichée sur le bon de commande)
+                  </label>
+                  <input
+                    value={poDeliveryAddress}
+                    onChange={(e) => setPoDeliveryAddress(e.target.value)}
+                    placeholder="Rue, code postal, ville, contact réception / quai…"
+                    className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg"
+                  />
+                </div>
+                <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-[#6B6A65] mb-1">
                     Notes pour le domaine
                   </label>
@@ -1255,7 +1314,7 @@ export const DomainsView: React.FC<DomainsViewProps> = ({
               <div className="flex justify-between items-start border-b border-[#E5E4DF] pb-5">
                 <div>
                   <h2 className="font-serif text-2xl font-semibold text-[#721C24]">
-                    {settings.companyName || "Le Bon Grain d'Ivresse"}
+                    {settings.companyName || "Le Bon Grain de l'Ivresse"}
                   </h2>
                   <p className="text-xs text-[#6B6A65] mt-1 whitespace-pre-line">
                     {settings.companyAddress}
@@ -1283,18 +1342,43 @@ export const DomainsView: React.FC<DomainsViewProps> = ({
                 </div>
               </div>
 
-              <div className="bg-[#FAF9F6] border border-[#E5E4DF] rounded-lg p-4 text-sm">
-                <div className="text-xs uppercase tracking-wider text-[#6B6A65]">
-                  Destinataire (Domaine / Fournisseur)
-                </div>
-                <div className="font-semibold text-base mt-0.5">
-                  {previewPO.domaineName}
-                </div>
-                {activeDomain?.profile.address && (
-                  <div className="text-xs text-[#6B6A65] mt-0.5">
-                    {activeDomain.profile.address}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="bg-[#FAF9F6] border border-[#E5E4DF] rounded-lg p-4 text-sm">
+                  <div className="text-xs uppercase tracking-wider text-[#6B6A65]">
+                    Destinataire (Domaine / Fournisseur)
                   </div>
-                )}
+                  <div className="font-semibold text-base mt-0.5">
+                    {previewPO.domaineName}
+                  </div>
+                  {activeDomain?.profile.address && (
+                    <div className="text-xs text-[#6B6A65] mt-0.5">
+                      {activeDomain.profile.address}
+                    </div>
+                  )}
+                </div>
+
+                <div className="bg-[#FAF9F6] border border-[#E5E4DF] rounded-lg p-4 text-sm">
+                  <div className="text-xs uppercase tracking-wider text-[#6B6A65]">
+                    Adresse de livraison
+                  </div>
+                  <div className="font-semibold text-sm mt-0.5">
+                    {(previewPO.deliverySiteId &&
+                      storageSites.find((s) => s.id === previewPO.deliverySiteId)
+                        ?.name) ||
+                      settings.companyName ||
+                      "Le Bon Grain de l'Ivresse"}
+                  </div>
+                  <div className="text-xs text-[#6B6A65] mt-0.5">
+                    {previewPO.deliveryAddress ||
+                      (previewPO.deliverySiteId &&
+                        storageSites.find(
+                          (s) => s.id === previewPO.deliverySiteId
+                        )?.deliveryAddress) ||
+                      settings.defaultDeliveryAddress ||
+                      settings.companyAddress ||
+                      'À préciser'}
+                  </div>
+                </div>
               </div>
 
               <table className="w-full text-sm border-collapse">

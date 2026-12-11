@@ -15,7 +15,7 @@ export const HELP_ARTICLES: HelpArticle[] = [
     title: 'Comprendre Physique cave, Réservé et Disponible libre',
     keywords: ['stock', 'physique', 'reserve', 'disponible', 'deficit', 'commander'],
     summary:
-      'Le Bon Grain d’Ivresse distingue le stock physique reçu en cave des bouteilles déjà réservées sur vos campagnes.',
+      'Le Bon Grain de l’Ivresse distingue le stock physique reçu en cave des bouteilles déjà réservées sur vos campagnes.',
     steps: [
       'Physique cave = Bouteilles reçues des domaines - Bouteilles déjà remises aux clients.',
       'En commande dom. = Lots fournisseurs payés ou en transit non encore réceptionnés.',

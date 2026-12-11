@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Building2,
   Sliders,
@@ -14,20 +14,29 @@ import {
   Check,
   Shield,
   AlertCircle,
+  Warehouse,
+  Plus,
+  MapPin,
 } from 'lucide-react';
 import {
   AppSettings,
+  StorageBillingModel,
+  StorageSite,
+  StorageSiteKind,
   WorkspaceInvite,
   WorkspaceMember,
 } from '../types/wine';
 
 interface SettingsViewProps {
   settings: AppSettings;
+  storageSites: StorageSite[];
   members: WorkspaceMember[];
   invites: WorkspaceInvite[];
   currentMember: WorkspaceMember;
   isDemoActive: boolean;
   onSaveSettings: (next: AppSettings) => Promise<void>;
+  onSaveStorageSite: (site: StorageSite) => Promise<void>;
+  onDeleteStorageSite: (siteId: string) => Promise<void>;
   onCreateInvite: (email: string, role: 'admin' | 'operator') => Promise<void>;
   onDeleteInvite: (email: string) => Promise<void>;
   onUpdateMemberRole: (member: WorkspaceMember, role: 'admin' | 'operator') => Promise<void>;
@@ -38,13 +47,29 @@ interface SettingsViewProps {
   onToggleDemo: () => Promise<void>;
 }
 
+const SITE_KIND_LABELS: Record<StorageSiteKind, string> = {
+  pretee: 'Cave prêtée (gratuite)',
+  prestataire: 'Prestataire logistique (facturé)',
+  propre: 'Cave propre LBG',
+};
+
+const BILLING_MODEL_LABELS: Record<StorageBillingModel, string> = {
+  gratuit: 'Gratuit (0 €)',
+  forfait_mensuel: 'Forfait mensuel fixe (€ HT/mois)',
+  par_bouteille_mois: 'Tarif par bouteille / mois (€ HT)',
+  par_caisse_mois: 'Tarif par caisse de 6 / mois (€ HT)',
+};
+
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
+  storageSites,
   members,
   invites,
   currentMember,
   isDemoActive,
   onSaveSettings,
+  onSaveStorageSite,
+  onDeleteStorageSite,
   onCreateInvite,
   onDeleteInvite,
   onUpdateMemberRole,
@@ -55,8 +80,87 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onToggleDemo,
 }) => {
   const [form, setForm] = useState<AppSettings>({ ...settings });
+  const [formDirty, setFormDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
+
+  // Storage sites editing state
+  const [siteDrafts, setSiteDrafts] = useState<StorageSite[]>(storageSites);
+  const [dirtySiteIds, setDirtySiteIds] = useState<Set<string>>(() => new Set());
+  const [savingSiteId, setSavingSiteId] = useState<string | null>(null);
+  const [savedSiteId, setSavedSiteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!formDirty) {
+      setForm({ ...settings });
+    }
+  }, [settings, formDirty]);
+
+  useEffect(() => {
+    setSiteDrafts((prev) => {
+      const prevById = new Map(prev.map((s) => [s.id, s]));
+      return storageSites.map((s) =>
+        dirtySiteIds.has(s.id) ? (prevById.get(s.id) ?? s) : s
+      );
+    });
+  }, [storageSites, dirtySiteIds]);
+
+  const updateForm = (patch: Partial<AppSettings>) => {
+    setFormDirty(true);
+    setForm((prev) => ({ ...prev, ...patch }));
+  };
+
+  const updateSiteDraft = (id: string, patch: Partial<StorageSite>) => {
+    setDirtySiteIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+    setSiteDrafts((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, ...patch } : s))
+    );
+  };
+
+  const handleSaveSite = async (site: StorageSite) => {
+    setSavingSiteId(site.id);
+    try {
+      await onSaveStorageSite(site);
+      // If marked default, ensure other sites are unmarked in Firestore
+      if (site.isDefault) {
+        for (const other of siteDrafts) {
+          if (other.id !== site.id && other.isDefault) {
+            await onSaveStorageSite({ ...other, isDefault: false });
+          }
+        }
+      }
+      setDirtySiteIds((prev) => {
+        const next = new Set(prev);
+        next.delete(site.id);
+        return next;
+      });
+      setSavedSiteId(site.id);
+      setTimeout(() => setSavedSiteId(null), 2500);
+    } finally {
+      setSavingSiteId(null);
+    }
+  };
+
+  const handleAddSite = async () => {
+    const newSite: StorageSite = {
+      id: `site_${Date.now()}`,
+      name: 'Nouveau lieu de stockage',
+      kind: 'propre',
+      isBilled: false,
+      providerName: '',
+      deliveryAddress: '',
+      billingModel: 'gratuit',
+      monthlyFeeHT: 0,
+      unitMonthlyRateHT: 0,
+      isDefault: false,
+      active: true,
+    };
+    await onSaveStorageSite(newSite);
+  };
 
   // Team invite form
   const [inviteEmail, setInviteEmail] = useState('');
@@ -82,6 +186,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         ),
       };
       await onSaveSettings(next);
+      setFormDirty(false);
       setSavedToast(true);
       setTimeout(() => setSavedToast(false), 2500);
     } finally {
@@ -154,7 +259,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </label>
               <input
                 value={form.companyName ?? ''}
-                onChange={(e) => setForm({ ...form, companyName: e.target.value })}
+                onChange={(e) => updateForm({ companyName: e.target.value })}
                 className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg"
               />
             </div>
@@ -165,7 +270,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <input
                 value={form.companyLegalForm ?? ''}
                 onChange={(e) =>
-                  setForm({ ...form, companyLegalForm: e.target.value })
+                  updateForm({ companyLegalForm: e.target.value })
                 }
                 placeholder="SAS, SARL, EI…"
                 className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg"
@@ -178,7 +283,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <input
                 value={form.companyCapital ?? ''}
                 onChange={(e) =>
-                  setForm({ ...form, companyCapital: e.target.value })
+                  updateForm({ companyCapital: e.target.value })
                 }
                 placeholder="10 000 €"
                 className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg"
@@ -191,7 +296,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </label>
               <input
                 value={form.companySiret ?? ''}
-                onChange={(e) => setForm({ ...form, companySiret: e.target.value })}
+                onChange={(e) => updateForm({ companySiret: e.target.value })}
                 placeholder="XXX XXX XXX XXXXX"
                 className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg font-mono text-xs"
               />
@@ -202,7 +307,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </label>
               <input
                 value={form.companyRcs ?? ''}
-                onChange={(e) => setForm({ ...form, companyRcs: e.target.value })}
+                onChange={(e) => updateForm({ companyRcs: e.target.value })}
                 placeholder="RCS Paris B 123 456 789"
                 className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg"
               />
@@ -214,7 +319,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <input
                 value={form.companyVatNumber ?? ''}
                 onChange={(e) =>
-                  setForm({ ...form, companyVatNumber: e.target.value })
+                  updateForm({ companyVatNumber: e.target.value })
                 }
                 placeholder="FR XX XXXXXXXXX"
                 className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg font-mono text-xs"
@@ -223,13 +328,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             <div className="sm:col-span-2 lg:col-span-3">
               <label className="block text-xs font-medium text-[#6B6A65] mb-1">
-                Adresse du siège social
+                Adresse du siège social (facturation)
               </label>
               <input
                 value={form.companyAddress ?? ''}
+                onChange={(e) => updateForm({ companyAddress: e.target.value })}
+                className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg"
+              />
+            </div>
+
+            <div className="sm:col-span-2 lg:col-span-3">
+              <label className="block text-xs font-medium text-[#6B6A65] mb-1">
+                Adresse de livraison par défaut (utilisée sur vos bons de commande domaines)
+              </label>
+              <input
+                value={form.defaultDeliveryAddress ?? ''}
                 onChange={(e) =>
-                  setForm({ ...form, companyAddress: e.target.value })
+                  updateForm({ defaultDeliveryAddress: e.target.value })
                 }
+                placeholder="Ex : Entrepôt / Cave principale, rue, code postal, ville…"
                 className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg"
               />
             </div>
@@ -240,7 +357,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </label>
               <input
                 value={form.companyIban ?? ''}
-                onChange={(e) => setForm({ ...form, companyIban: e.target.value })}
+                onChange={(e) => updateForm({ companyIban: e.target.value })}
                 placeholder="FR76 XXXX XXXX XXXX XXXX XXXX XXX"
                 className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg font-mono text-xs"
               />
@@ -251,7 +368,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </label>
               <input
                 value={form.companyBic ?? ''}
-                onChange={(e) => setForm({ ...form, companyBic: e.target.value })}
+                onChange={(e) => updateForm({ companyBic: e.target.value })}
                 className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg font-mono text-xs"
               />
             </div>
@@ -263,7 +380,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <input
                 type="email"
                 value={form.companyEmail ?? ''}
-                onChange={(e) => setForm({ ...form, companyEmail: e.target.value })}
+                onChange={(e) => updateForm({ companyEmail: e.target.value })}
                 className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg"
               />
             </div>
@@ -273,7 +390,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </label>
               <input
                 value={form.companyPhone ?? ''}
-                onChange={(e) => setForm({ ...form, companyPhone: e.target.value })}
+                onChange={(e) => updateForm({ companyPhone: e.target.value })}
                 placeholder="+33 6 …"
                 className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg"
               />
@@ -285,7 +402,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <input
                 value={form.companyWebsite ?? ''}
                 onChange={(e) =>
-                  setForm({ ...form, companyWebsite: e.target.value })
+                  updateForm({ companyWebsite: e.target.value })
                 }
                 className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg"
               />
@@ -299,7 +416,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 rows={2}
                 value={form.companyLegalLine ?? ''}
                 onChange={(e) =>
-                  setForm({ ...form, companyLegalLine: e.target.value })
+                  updateForm({ companyLegalLine: e.target.value })
                 }
                 className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg text-xs"
               />
@@ -328,7 +445,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 max="30"
                 value={Number((form.tvaRate * 100).toFixed(2))}
                 onChange={(e) =>
-                  setForm({ ...form, tvaRate: (Number(e.target.value) || 0) / 100 })
+                  updateForm({ tvaRate: (Number(e.target.value) || 0) / 100 })
                 }
                 className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg font-mono"
               />
@@ -343,8 +460,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 min="0"
                 value={form.fraisLogistiqueAmont}
                 onChange={(e) =>
-                  setForm({
-                    ...form,
+                  updateForm({
                     fraisLogistiqueAmont: Math.max(0, Number(e.target.value) || 0),
                   })
                 }
@@ -361,8 +477,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 min="0"
                 value={form.fraisLogistiqueAval}
                 onChange={(e) =>
-                  setForm({
-                    ...form,
+                  updateForm({
                     fraisLogistiqueAval: Math.max(0, Number(e.target.value) || 0),
                   })
                 }
@@ -380,8 +495,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 max="75"
                 value={Number((form.tauxMarqueCibleExw * 100).toFixed(1))}
                 onChange={(e) =>
-                  setForm({
-                    ...form,
+                  updateForm({
                     tauxMarqueCibleExw: (Number(e.target.value) || 0) / 100,
                   })
                 }
@@ -398,7 +512,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <input
                 value={form.showcaseTitle ?? ''}
                 onChange={(e) =>
-                  setForm({ ...form, showcaseTitle: e.target.value })
+                  updateForm({ showcaseTitle: e.target.value })
                 }
                 className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg"
               />
@@ -410,7 +524,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <input
                 value={form.showcaseSubtitle ?? ''}
                 onChange={(e) =>
-                  setForm({ ...form, showcaseSubtitle: e.target.value })
+                  updateForm({ showcaseSubtitle: e.target.value })
                 }
                 className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg"
               />
@@ -423,7 +537,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 type="checkbox"
                 checked={form.anonymizeClients}
                 onChange={(e) =>
-                  setForm({ ...form, anonymizeClients: e.target.checked })
+                  updateForm({ anonymizeClients: e.target.checked })
                 }
                 className="accent-[#721C24]"
               />
@@ -449,6 +563,270 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
       </form>
+
+      {/* 2 bis. Lieux de stockage (Caves & Prestataire logistique) */}
+      <section className="bg-white border border-[#E5E4DF] rounded-xl p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E5E4DF]">
+          <div className="flex items-center gap-2">
+            <Warehouse className="w-5 h-5 text-[#721C24]" />
+            <div>
+              <h2 className="font-serif text-xl font-semibold">
+                Lieux de stockage (Caves &amp; Prestataire logistique)
+              </h2>
+              <p className="text-xs text-[#6B6A65]">
+                Personnalisez vos 2 lieux (cave prêtée, entrepôt prestataire facturé…), leurs adresses de livraison et leurs tarifs de garde.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleAddSite()}
+            className="px-3 py-1.5 rounded-lg border border-[#E5E4DF] hover:bg-[#FAF9F6] text-xs font-medium flex items-center gap-1.5 self-start sm:self-auto cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5 text-[#721C24]" />
+            Ajouter un lieu
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {siteDrafts.map((site) => (
+            <div
+              key={site.id}
+              className="p-4 rounded-xl border border-[#E5E4DF] bg-[#FAF9F6] space-y-3 text-sm"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <MapPin className="w-4 h-4 text-[#721C24] shrink-0" />
+                  <span className="font-semibold text-[#18181B]">
+                    {site.name || 'Site sans nom'}
+                  </span>
+                  {site.isDefault && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#721C24]/10 text-[#721C24]">
+                      Par défaut
+                    </span>
+                  )}
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                    site.isBilled
+                      ? 'bg-[#FEF3C7] text-[#92400E]'
+                      : 'bg-[#F0FDF4] text-[#15803D]'
+                  }`}
+                >
+                  {site.isBilled ? 'Facturé' : 'Gratuit / Prêté'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <div>
+                  <label className="block font-medium text-[#6B6A65] mb-1">
+                    Nom du lieu *
+                  </label>
+                  <input
+                    value={site.name}
+                    onChange={(e) =>
+                      updateSiteDraft(site.id, { name: e.target.value })
+                    }
+                    className="w-full px-2.5 py-1.5 bg-white border border-[#E5E4DF] rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-[#6B6A65] mb-1">
+                    Type de stockage
+                  </label>
+                  <select
+                    value={site.kind}
+                    onChange={(e) => {
+                      const nextKind = e.target.value as StorageSiteKind;
+                      updateSiteDraft(site.id, {
+                        kind: nextKind,
+                        isBilled: nextKind === 'prestataire',
+                        billingModel:
+                          nextKind === 'prestataire'
+                            ? site.billingModel === 'gratuit'
+                              ? 'par_bouteille_mois'
+                              : site.billingModel
+                            : 'gratuit',
+                      });
+                    }}
+                    className="w-full px-2.5 py-1.5 bg-white border border-[#E5E4DF] rounded-lg"
+                  >
+                    {Object.entries(SITE_KIND_LABELS).map(([k, l]) => (
+                      <option key={k} value={k}>
+                        {l}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {site.kind === 'prestataire' && (
+                  <div className="sm:col-span-2">
+                    <label className="block font-medium text-[#6B6A65] mb-1">
+                      Nom du prestataire logistique
+                    </label>
+                    <input
+                      value={site.providerName ?? ''}
+                      onChange={(e) =>
+                        updateSiteDraft(site.id, {
+                          providerName: e.target.value,
+                        })
+                      }
+                      placeholder="Ex : Hillebrand, LogiVin, Caveau…"
+                      className="w-full px-2.5 py-1.5 bg-white border border-[#E5E4DF] rounded-lg"
+                    />
+                  </div>
+                )}
+
+                <div className="sm:col-span-2">
+                  <label className="block font-medium text-[#6B6A65] mb-1">
+                    Adresse de livraison complète
+                  </label>
+                  <input
+                    value={site.deliveryAddress ?? ''}
+                    onChange={(e) =>
+                      updateSiteDraft(site.id, {
+                        deliveryAddress: e.target.value,
+                      })
+                    }
+                    placeholder="Rue, Code postal, Ville, horaires quai / contact…"
+                    className="w-full px-2.5 py-1.5 bg-white border border-[#E5E4DF] rounded-lg"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-medium text-[#6B6A65] mb-1">
+                    Contact / Téléphone sur place
+                  </label>
+                  <input
+                    value={site.contactPhone ?? ''}
+                    onChange={(e) =>
+                      updateSiteDraft(site.id, {
+                        contactPhone: e.target.value,
+                      })
+                    }
+                    placeholder="06…"
+                    className="w-full px-2.5 py-1.5 bg-white border border-[#E5E4DF] rounded-lg"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-medium text-[#6B6A65] mb-1">
+                    Modèle de coût stockage
+                  </label>
+                  <select
+                    value={site.billingModel}
+                    onChange={(e) => {
+                      const bm = e.target.value as StorageBillingModel;
+                      updateSiteDraft(site.id, {
+                        billingModel: bm,
+                        isBilled: bm !== 'gratuit',
+                      });
+                    }}
+                    className="w-full px-2.5 py-1.5 bg-white border border-[#E5E4DF] rounded-lg"
+                  >
+                    {Object.entries(BILLING_MODEL_LABELS).map(([k, l]) => (
+                      <option key={k} value={k}>
+                        {l}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {site.billingModel !== 'gratuit' && (
+                  <>
+                    <div>
+                      <label className="block font-medium text-[#6B6A65] mb-1">
+                        Forfait fixe mensuel (€ HT)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        value={site.monthlyFeeHT ?? 0}
+                        onChange={(e) =>
+                          updateSiteDraft(site.id, {
+                            monthlyFeeHT: Math.max(0, Number(e.target.value) || 0),
+                          })
+                        }
+                        className="w-full px-2.5 py-1.5 bg-white border border-[#E5E4DF] rounded-lg font-mono"
+                      />
+                    </div>
+                    {site.billingModel !== 'forfait_mensuel' && (
+                      <div>
+                        <label className="block font-medium text-[#6B6A65] mb-1">
+                          {site.billingModel === 'par_caisse_mois'
+                            ? 'Tarif / caisse de 6 / mois (€ HT)'
+                            : 'Tarif / bouteille / mois (€ HT)'}
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={site.unitMonthlyRateHT ?? 0}
+                          onChange={(e) =>
+                            updateSiteDraft(site.id, {
+                              unitMonthlyRateHT: Math.max(
+                                0,
+                                Number(e.target.value) || 0
+                              ),
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 bg-white border border-[#E5E4DF] rounded-lg font-mono"
+                        />
+                      </div>
+                    )}
+                  </>
+                )}
+
+                <div className="sm:col-span-2 flex items-center justify-between pt-1">
+                  <label className="flex items-center gap-2 cursor-pointer text-xs text-[#18181B]">
+                    <input
+                      type="checkbox"
+                      checked={site.isDefault}
+                      onChange={(e) =>
+                        updateSiteDraft(site.id, { isDefault: e.target.checked })
+                      }
+                      className="accent-[#721C24]"
+                    />
+                    Site de réception par défaut
+                  </label>
+
+                  <div className="flex items-center gap-2">
+                    {siteDrafts.length > 1 && !site.isDefault && (
+                      <button
+                        type="button"
+                        onClick={() => void onDeleteStorageSite(site.id)}
+                        className="p-1.5 text-[#6B6A65] hover:text-[#B91C1C] cursor-pointer"
+                        title="Supprimer ce site"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={savingSiteId === site.id}
+                      onClick={() => void handleSaveSite(site)}
+                      className="px-3 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#3F3F46] disabled:opacity-50 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {savedSiteId === site.id ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-[#4ADE80]" />
+                          Enregistré
+                        </>
+                      ) : (
+                        <>
+                          <Save className="w-3.5 h-3.5" />
+                          {savingSiteId === site.id ? 'En cours…' : 'Enregistrer ce lieu'}
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
 
       {/* 3. Team & Firebase Access */}
       <section className="bg-white border border-[#E5E4DF] rounded-xl p-6 space-y-4">

@@ -14,6 +14,7 @@ export interface ParsedHelloAssoRow {
   montantTTC: number;
   codePromo?: string;
   discountTTC?: number;
+  deliveryAddress?: string;
   matchedCatalog: WineCatalogItem | null;
   confidence: 'exact' | 'fuzzy' | 'unmatched';
 }
@@ -188,6 +189,9 @@ export function parseHelloAssoText(
   let idxMontant = 9;
   let idxPromoCode = 10;
   let idxPromoAmount = 11;
+  let idxAddress = -1;
+  let idxPostal = -1;
+  let idxCity = -1;
 
   if (hasHeader) {
     const findIdx = (patterns: string[], fallback: number, exactOnly?: boolean) => {
@@ -212,6 +216,9 @@ export function parseHelloAssoText(
     idxMontant = findIdx(['montant tarif', 'montant', 'prix'], 9);
     idxPromoCode = findIdx(['code promo'], 10);
     idxPromoAmount = findIdx(['montant code promo'], 11);
+    idxAddress = findIdx(['adresse de livraison', 'adresse livraison', 'adresse'], -1);
+    idxPostal = findIdx(['code postal', 'cp'], -1);
+    idxCity = findIdx(['ville', 'commune'], -1);
   }
 
   const startRow = hasHeader ? 1 : 0;
@@ -248,6 +255,12 @@ export function parseHelloAssoText(
     const rawMontantTTC = parseFrenchNumber(montantRaw);
     const codePromo = cells[idxPromoCode]?.trim() || undefined;
     const discountTTC = Math.abs(parseFrenchNumber(cells[idxPromoAmount] || ''));
+    const addrParts = [
+      idxAddress >= 0 ? cells[idxAddress]?.trim() : '',
+      idxPostal >= 0 ? cells[idxPostal]?.trim() : '',
+      idxCity >= 0 ? cells[idxCity]?.trim() : '',
+    ].filter(Boolean);
+    const deliveryAddress = addrParts.length > 0 ? addrParts.join(' ') : undefined;
     const { item, confidence } = matchCatalogItem(cleanCuveeName, catalog);
 
     const baseMontant =
@@ -268,6 +281,7 @@ export function parseHelloAssoText(
       montantTTC: finalMontant,
       codePromo,
       discountTTC: discountTTC > 0 ? discountTTC : undefined,
+      deliveryAddress,
       matchedCatalog: item,
       confidence,
     });
@@ -311,6 +325,8 @@ export function groupParsedRowsToOrderLines(
         qte: 1,
         statut: status,
         source: 'helloasso',
+        deliveryMode: r.deliveryAddress ? 'expedition' : undefined,
+        deliveryAddress: r.deliveryAddress,
         codePromo: r.codePromo,
         discountTTC: r.discountTTC,
         notes: r.codePromo ? `Code promo : ${r.codePromo}` : undefined,

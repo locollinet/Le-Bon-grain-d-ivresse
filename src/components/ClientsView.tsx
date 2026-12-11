@@ -154,7 +154,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       lines.push('');
     }
     lines.push(
-      `À très vite,\n${settings.companyName || "Le Bon Grain d'Ivresse"}${settings.companyPhone ? ` · ${settings.companyPhone}` : ''}`
+      `À très vite,\n${settings.companyName || "Le Bon Grain de l'Ivresse"}${settings.companyPhone ? ` · ${settings.companyPhone}` : ''}`
     );
 
     navigator.clipboard.writeText(lines.join('\n'));
@@ -320,7 +320,12 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                   </div>
                   {activeClient.billingAddress && (
                     <div className="text-xs text-[#6B6A65] mt-1">
-                      Adresse : {activeClient.billingAddress}
+                      Facturation : {activeClient.billingAddress}
+                    </div>
+                  )}
+                  {activeClient.shippingAddress && (
+                    <div className="text-xs text-[#18181B] mt-0.5">
+                      Livraison : {activeClient.shippingAddress}
                     </div>
                   )}
                 </div>

@@ -6,9 +6,12 @@ import {
   OrderLine,
   StockAdjustment,
   StockSummaryRow,
+  StockTransfer,
+  StorageSite,
   SupplierLot,
   WineCatalogItem,
 } from '../types/wine';
+import { DEFAULT_STORAGE_SITES } from '../data/seedData';
 
 export function normalizeSearchText(value: string): string {
   return value
@@ -275,12 +278,46 @@ export function computeOrderLineEconomics(
   };
 }
 
+export function getDefaultStorageSiteId(sites: StorageSite[]): string {
+  const active = sites.filter((s) => s.active !== false);
+  const def = active.find((s) => s.isDefault) ?? active[0] ?? sites[0];
+  return def?.id ?? DEFAULT_STORAGE_SITES[0].id;
+}
+
+export function estimateSiteMonthlyStorageCostHT(
+  site: StorageSite,
+  bottleCount: number
+): number {
+  if (!site.isBilled || site.billingModel === 'gratuit') return 0;
+  const fixed = Math.max(0, Number(site.monthlyFeeHT ?? 0));
+  const unit = Math.max(0, Number(site.unitMonthlyRateHT ?? 0));
+  const btl = Math.max(0, bottleCount);
+  if (site.billingModel === 'forfait_mensuel') {
+    return fixed;
+  }
+  if (site.billingModel === 'par_bouteille_mois') {
+    return fixed + btl * unit;
+  }
+  // par_caisse_mois (base caisse de 6 bouteilles)
+  const cases = btl > 0 ? Math.ceil(btl / 6) : 0;
+  return fixed + cases * unit;
+}
+
 export function computeStockSummaries(
   catalog: WineCatalogItem[],
   lots: SupplierLot[],
   orders: OrderLine[],
-  adjustments: StockAdjustment[] = []
+  adjustments: StockAdjustment[] = [],
+  transfers: StockTransfer[] = [],
+  storageSites: StorageSite[] = DEFAULT_STORAGE_SITES
 ): StockSummaryRow[] {
+  const effectiveSites =
+    storageSites.length > 0 ? storageSites : DEFAULT_STORAGE_SITES;
+  const defaultSiteId = getDefaultStorageSiteId(effectiveSites);
+  const knownSiteIds = new Set(effectiveSites.map((s) => s.id));
+  const resolveSiteId = (raw?: string): string =>
+    raw && knownSiteIds.has(raw) ? raw : defaultSiteId;
+
   const lotsByCat = new Map<string, SupplierLot[]>();
   for (const l of lots) {
     const arr = lotsByCat.get(l.catalogId);
@@ -297,8 +334,28 @@ export function computeStockSummaries(
   }
 
   const adjByCat = new Map<string, number>();
+  const adjByCatSite = new Map<string, Record<string, number>>();
   for (const a of adjustments) {
     adjByCat.set(a.catalogId, (adjByCat.get(a.catalogId) ?? 0) + a.qtyDelta);
+    const siteId = resolveSiteId(a.storageSiteId);
+    const siteMap = adjByCatSite.get(a.catalogId) ?? {};
+    siteMap[siteId] = (siteMap[siteId] ?? 0) + a.qtyDelta;
+    adjByCatSite.set(a.catalogId, siteMap);
+  }
+
+  const transferNetByCatSite = new Map<string, Record<string, number>>();
+  for (const tr of transfers) {
+    const fromId = resolveSiteId(tr.fromSiteId);
+    const toId = resolveSiteId(tr.toSiteId);
+    if (fromId === toId) continue;
+    for (const line of tr.lines) {
+      const q = Math.max(0, Number(line.qty) || 0);
+      if (q <= 0) continue;
+      const siteMap = transferNetByCatSite.get(line.catalogId) ?? {};
+      siteMap[fromId] = (siteMap[fromId] ?? 0) - q;
+      siteMap[toId] = (siteMap[toId] ?? 0) + q;
+      transferNetByCatSite.set(line.catalogId, siteMap);
+    }
   }
 
   return catalog.map((item) => {
@@ -333,6 +390,62 @@ export function computeStockSummaries(
       0,
       totalRecuFournisseur + ajustementsNet - remisClients
     );
+
+    // Ventilation physique par site de stockage
+    const physiqueBySite: Record<string, number> = {};
+    for (const s of effectiveSites) {
+      physiqueBySite[s.id] = 0;
+    }
+    for (const l of itemLots) {
+      const sid = resolveSiteId(l.storageSiteId);
+      physiqueBySite[sid] = (physiqueBySite[sid] ?? 0) + l.qteRecue;
+    }
+    const itemAdjSite = adjByCatSite.get(item.id);
+    if (itemAdjSite) {
+      for (const [sid, delta] of Object.entries(itemAdjSite)) {
+        physiqueBySite[sid] = (physiqueBySite[sid] ?? 0) + delta;
+      }
+    }
+    const itemTrSite = transferNetByCatSite.get(item.id);
+    if (itemTrSite) {
+      for (const [sid, delta] of Object.entries(itemTrSite)) {
+        physiqueBySite[sid] = (physiqueBySite[sid] ?? 0) + delta;
+      }
+    }
+    for (const o of itemOrders) {
+      const delivered =
+        o.statut === 'remis_client' ? o.qte : Math.min(o.qte, o.qteRemise ?? 0);
+      if (delivered > 0) {
+        const sid = resolveSiteId(o.storageSiteId);
+        physiqueBySite[sid] = (physiqueBySite[sid] ?? 0) - delivered;
+      }
+    }
+    // Éviter des soldes négatifs résiduels sur un site si une commande sans site explicite a été remise depuis le défaut
+    if (physiqueCave === 0) {
+      for (const sid of Object.keys(physiqueBySite)) {
+        if (physiqueBySite[sid] < 0) physiqueBySite[sid] = 0;
+      }
+    } else {
+      // Si un site est négatif (ex: sortie sur défaut alors que le stock a été reçu sur un autre site), rééquilibrer sans dépasser physiqueCave
+      let deficitNeg = 0;
+      for (const sid of Object.keys(physiqueBySite)) {
+        if (physiqueBySite[sid] < 0) {
+          deficitNeg += Math.abs(physiqueBySite[sid]);
+          physiqueBySite[sid] = 0;
+        }
+      }
+      if (deficitNeg > 0) {
+        for (const sid of Object.keys(physiqueBySite)) {
+          if (deficitNeg <= 0) break;
+          if (physiqueBySite[sid] > 0) {
+            const take = Math.min(physiqueBySite[sid], deficitNeg);
+            physiqueBySite[sid] -= take;
+            deficitNeg -= take;
+          }
+        }
+      }
+    }
+
     const disponibleVente =
       totalRecuFournisseur +
       ajustementsNet +
@@ -373,6 +486,7 @@ export function computeStockSummaries(
     return {
       catalog: item,
       physiqueCave,
+      physiqueBySite,
       ajustementsNet,
       enCommandeFournisseur,
       reserveClients,

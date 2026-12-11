@@ -714,7 +714,7 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
       <aside
         role="dialog"
         aria-modal="true"
-        aria-label="Assistant IA Le Bon Grain d'Ivresse"
+        aria-label="Assistant IA Le Bon Grain de l'Ivresse"
         className="relative z-10 w-full max-w-[490px] bg-[#FAF9F7] border-l border-[#E5E4DF] shadow-2xl flex flex-col h-full"
       >
         {/* Header */}
@@ -722,7 +722,7 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
           <div className="flex items-center gap-3 min-w-0">
             <img
               src="/logo-lbg.png"
-              alt="Le Bon Grain d’Ivresse"
+              alt="Le Bon Grain de l’Ivresse"
               className="w-9 h-9 rounded-lg object-cover border border-[#E5E4DF] shrink-0"
             />
             <div className="min-w-0">

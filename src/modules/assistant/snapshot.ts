@@ -4,12 +4,14 @@ import {
   computeOrderLineEconomics,
   computeStockSummaries,
   deriveInitialDomains,
+  estimateSiteMonthlyStorageCostHT,
   getDefaultLogisticsPerBottle,
   getOrderLineUnpaidTTC,
   maskClientName,
   normalizeSearchText,
   resolveCustomerKey,
 } from '../../utils/wineMath';
+import { DEFAULT_STORAGE_SITES } from '../../data/seedData';
 import type { AssistantToolContext } from './tools';
 
 export const MAX_SNAPSHOT_CHARS = 120_000;
@@ -233,6 +235,10 @@ export function buildAssistantSnapshot(ctx: AssistantToolContext): string {
   const todayIso = new Date().toISOString().slice(0, 10);
   const todayMs = Date.parse(`${todayIso}T00:00:00Z`);
   const adjustments = ctx.adjustments ?? [];
+  const stockTransfers = ctx.stockTransfers ?? [];
+  const storageSites = ctx.storageSites?.length
+    ? ctx.storageSites
+    : DEFAULT_STORAGE_SITES;
   const customerProfiles = ctx.customerProfiles ?? [];
   const purchaseOrders = ctx.purchaseOrders ?? [];
   const expenses = ctx.expenses ?? [];
@@ -240,7 +246,14 @@ export function buildAssistantSnapshot(ctx: AssistantToolContext): string {
   const anon = ctx.settings.anonymizeClients;
 
   const catalogMap = new Map(ctx.catalog.map((c) => [c.id, c]));
-  const stockRows = computeStockSummaries(ctx.catalog, ctx.lots, ctx.orders, adjustments);
+  const stockRows = computeStockSummaries(
+    ctx.catalog,
+    ctx.lots,
+    ctx.orders,
+    adjustments,
+    stockTransfers,
+    storageSites
+  );
   const customers = computeCustomerSummaries(ctx.orders, catalogMap, ctx.settings, customerProfiles);
   const domainList = ctx.domains?.length ? ctx.domains : deriveInitialDomains(ctx.catalog);
 
@@ -383,10 +396,18 @@ export function buildAssistantSnapshot(ctx: AssistantToolContext): string {
     0
   );
   const cashNetEstime = resteAEncaisserTTC - dettesDomainesHT - Math.max(0, tvaNette);
+  const siteSummaryParts = storageSites.map((s) => {
+    const qty = stockRows.reduce(
+      (sum, r) => sum + Math.max(0, r.physiqueBySite?.[s.id] ?? 0),
+      0
+    );
+    const estCost = estimateSiteMonthlyStorageCostHT(s, qty);
+    return `${cell(s.name)}(${s.isBilled ? 'facture' : 'gratuit'}):${qty}btl${estCost > 0 ? `/${num(estCost)}HT_mois` : ''}`;
+  });
 
   // --- 2. Header + Bilans globaux ---
   const summarySection = [
-    '# CONTEXTE & BILANS PRE-CALCULES (Le Bon Grain d Ivresse)',
+    '# CONTEXTE & BILANS PRE-CALCULES (Le Bon Grain de l Ivresse)',
     `date_jour=${todayIso}\tdataMode=${isDemoMode ? 'demo' : 'excel_strict'}\tanonymizeClients=${anon ? 'ON' : 'OFF'}\ttva=${num(ctx.settings.tvaRate * 100, 1)}%\tlogistique_defaut_HT=${num(defaultLogisticsHT)} (amont=${num(ctx.settings.fraisLogistiqueAmont)} + aval=${num(ctx.settings.fraisLogistiqueAval)})\ttaux_marque_cible=${num(ctx.settings.tauxMarqueCibleExw * 100, 1)}%`,
     '',
     '## P&L & TRESORERIE GLOBALE (EUR)',
@@ -395,6 +416,7 @@ export function buildAssistantSnapshot(ctx: AssistantToolContext): string {
     `tva_collectee=${num(tvaCollectee)} (facturee=${num(tvaCollecteeFacturee)}, non_facturee=${num(tvaCollecteeNonFacturee)})\ttva_deductible=${num(tvaDeductible)} (lots=${num(tvaDeductibleLots)}, charges=${num(tvaDeductibleCharges)})\ttva_nette=${num(tvaNette)}`,
     `commandes_non_facturees=${uninvoicedRefs.size}\tfactures_impayees=${unpaidInvoicesCount} (${num(unpaidInvoicesTTC)} TTC)\treste_a_encaisser_clients_TTC=${num(resteAEncaisserTTC)}\tdettes_domaines_HT=${num(dettesDomainesHT)}\tcash_net_estime=${num(cashNetEstime)}`,
     `stock_physique_cave_btl=${totalPhysiqueCave}\tdisponible_libre_btl=${totalDisponibleLibre}\tdeficit_a_commander_btl=${totalDeficitBottles}\tcapital_immobilise_stock_HT=${num(stockValoriseHT)}`,
+    `stock_par_site=${siteSummaryParts.join(' | ')}\ttransferts_intersites=${stockTransfers.length}`,
     '',
     ...formatAxisTable('PNL PAR MOIS (YYYY-MM)', byMonth, 36),
     '',

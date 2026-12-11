@@ -4,14 +4,16 @@ import {
   LotPaymentStatus,
   LotStatus,
   LotType,
+  StorageSite,
   SupplierLot,
   WineCatalogItem,
 } from '../types/wine';
-import { formatEUR } from '../utils/wineMath';
+import { formatEUR, getDefaultStorageSiteId } from '../utils/wineMath';
 import type { SupplierLotPrefill } from '../modules/assistant/types';
 
 interface NewSupplierLotModalProps {
   catalog: WineCatalogItem[];
+  storageSites: StorageSite[];
   initialLot?: SupplierLot | null;
   initialPrefill?: SupplierLotPrefill | null;
   onClose: () => void;
@@ -20,6 +22,7 @@ interface NewSupplierLotModalProps {
 
 export const NewSupplierLotModal: React.FC<NewSupplierLotModalProps> = ({
   catalog,
+  storageSites,
   initialLot,
   initialPrefill,
   onClose,
@@ -41,6 +44,9 @@ export const NewSupplierLotModal: React.FC<NewSupplierLotModalProps> = ({
   );
   const [statutLot, setStatutLot] = useState<LotStatus>(
     initialLot?.statutLot ?? initialPrefill?.statutLot ?? 'commande_payee'
+  );
+  const [storageSiteId, setStorageSiteId] = useState<string>(
+    initialLot?.storageSiteId ?? getDefaultStorageSiteId(storageSites)
   );
   const [qteCommandee, setQteCommandee] = useState(
     initialLot?.qteCommandee ?? initialPrefill?.qteCommandee ?? 6
@@ -101,6 +107,7 @@ export const NewSupplierLotModal: React.FC<NewSupplierLotModalProps> = ({
         catalogId,
         domaineId: initialLot?.domaineId,
         purchaseOrderId: initialLot?.purchaseOrderId,
+        storageSiteId: storageSiteId || undefined,
         dateAchat,
         typeAchat,
         qteCommandee: Math.max(1, Math.round(qteCommandee)),
@@ -168,7 +175,7 @@ export const NewSupplierLotModal: React.FC<NewSupplierLotModalProps> = ({
           </select>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
           <div>
             <label className="block text-xs font-medium text-[#6B6A65] mb-1">
               Date d’achat
@@ -206,6 +213,22 @@ export const NewSupplierLotModal: React.FC<NewSupplierLotModalProps> = ({
               <option value="commande_payee">Commandé domaine</option>
               <option value="en_transit">En transit</option>
               <option value="recu_cave">Reçu en cave</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[#6B6A65] mb-1">
+              Lieu de stockage
+            </label>
+            <select
+              value={storageSiteId}
+              onChange={(e) => setStorageSiteId(e.target.value)}
+              className="w-full px-3 py-2 border border-[#E5E4DF] rounded-lg bg-white"
+            >
+              {storageSites.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
             </select>
           </div>
         </div>

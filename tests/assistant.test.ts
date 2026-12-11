@@ -16,6 +16,7 @@ import {
 import { MAX_CALLS_PER_QUESTION, resetGuardsForTest } from '../server/guard.ts';
 import {
   DEFAULT_SETTINGS,
+  DEFAULT_STORAGE_SITES,
   DEMO_ALL_LOTS,
   DEMO_EXTRA_LOTS,
   INITIAL_CAMPAIGNS,
@@ -30,6 +31,7 @@ import {
   computeOrderLineEconomics,
   computeRecommendedBasePriceTTC,
   computeStockSummaries,
+  estimateSiteMonthlyStorageCostHT,
 } from '../src/utils/wineMath.ts';
 import {
   groupParsedRowsToOrderLines,
@@ -1131,4 +1133,204 @@ test('Express /api/ai/assistant returns HTTP 200 error envelope on 503/429 witho
       process.env.GEMINI_ASSISTANT_TIMEOUT_MS = prevTimeout;
     }
   }
+});
+
+test('Multi-site stock computation, inter-site transfers and storage cost estimation', () => {
+  const tissot = INITIAL_CATALOG.find((c) => c.id === 'cat_tissot_dd')!;
+  assert.ok(tissot);
+
+  const sites = DEFAULT_STORAGE_SITES.map((s) =>
+    s.id === 'site_prestataire'
+      ? {
+          ...s,
+          billingModel: 'par_bouteille_mois' as const,
+          monthlyFeeHT: 35,
+          unitMonthlyRateHT: 0.45,
+        }
+      : s
+  );
+
+  const lots = [
+    {
+      id: 'lot_site_1',
+      catalogId: tissot.id,
+      storageSiteId: 'site_cave_pretee',
+      dateAchat: '2026-10-01',
+      typeAchat: 'avance' as const,
+      qteCommandee: 24,
+      qteRecue: 24,
+      coutUnitaireHT: 14.6,
+      statutLot: 'recu_cave' as const,
+      referenceFacture: 'FA-TEST-1',
+    },
+  ];
+  const transfers = [
+    {
+      id: 'tr_1',
+      date: '2026-10-05',
+      fromSiteId: 'site_cave_pretee',
+      toSiteId: 'site_prestataire',
+      referenceDoc: 'BL-TR-1',
+      lines: [
+        {
+          catalogId: tissot.id,
+          domaine: tissot.domaine,
+          cuvee: tissot.cuvee,
+          qty: 10,
+        },
+      ],
+      totalBottles: 10,
+      source: 'pdf_ia' as const,
+      createdByUid: 'u1',
+      createdAt: '2026-10-05T10:00:00Z',
+    },
+  ];
+  const adjustments = [
+    {
+      id: 'adj_site_1',
+      catalogId: tissot.id,
+      storageSiteId: 'site_cave_pretee',
+      date: '2026-10-06',
+      reason: 'degustation' as const,
+      qtyDelta: -2,
+      unitCostHT: 14.6,
+      createdByUid: 'u1',
+      createdAt: '2026-10-06T10:00:00Z',
+    },
+  ];
+  const orders = [
+    {
+      id: 'ord_site_1',
+      date: '2026-10-07',
+      refCommande: 'CMD-SITE-1',
+      vente: 'Vente Directe',
+      nomClient: 'Dupont',
+      prenomClient: 'Jean',
+      emailClient: 'jean@example.com',
+      catalogId: tissot.id,
+      produitLabel: tissot.cuvee,
+      prixUnitaireTTC: 24,
+      qte: 4,
+      qteRemise: 4,
+      statut: 'remis_client' as const,
+      source: 'direct' as const,
+      storageSiteId: 'site_prestataire',
+    },
+  ];
+
+  const rows = computeStockSummaries(
+    [tissot],
+    lots,
+    orders,
+    adjustments,
+    transfers,
+    sites
+  );
+  assert.equal(rows.length, 1);
+  // 24 received - 2 deg = 22 total - 4 delivered = 18 physical
+  assert.equal(rows[0].physiqueCave, 18);
+  // Cave pretee: 24 - 10 transfer - 2 adj = 12
+  assert.equal(rows[0].physiqueBySite['site_cave_pretee'], 12);
+  // Prestataire: +10 transfer - 4 delivered = 6
+  assert.equal(rows[0].physiqueBySite['site_prestataire'], 6);
+
+  assert.equal(estimateSiteMonthlyStorageCostHT(sites[0], 12), 0);
+  // 35 fixed + 6 * 0.45 = 37.70 HT
+  assert.ok(Math.abs(estimateSiteMonthlyStorageCostHT(sites[1], 6) - 37.7) < 1e-6);
+});
+
+test('HelloAsso parser extracts optional deliveryAddress when header column is present', () => {
+  const tsv = [
+    'Référence commande\tDate de la commande\tStatut de la commande\tNom payeur\tPrénom payeur\tEmail payeur\tTarif\tMontant tarif\tAdresse de livraison\tCode postal\tVille',
+    'HA-ADDR-1\t15/11/2026\tValidé\tMartin\tClaire\tclaire@example.com\tCarte Sursis 2022\t41,00 €\t12 rue du Vin\t21200\tBeaune',
+  ].join('\n');
+
+  const rows = parseHelloAssoText(tsv, INITIAL_CATALOG);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].deliveryAddress, '12 rue du Vin 21200 Beaune');
+
+  const orders = groupParsedRowsToOrderLines(rows, 'Tissot Nov');
+  assert.equal(orders.length, 1);
+  assert.equal(orders[0].deliveryAddress, '12 rue du Vin 21200 Beaune');
+  assert.equal(orders[0].deliveryMode, 'expedition');
+});
+
+test('Express /api/parse-transfer and /api/parse-invoice support transfer PDF, charge and payment proof', async () => {
+  await withTestServer(async (baseUrl) => {
+    let callCount = 0;
+    setAiClientFactory(() => ({
+      models: {
+        async generateContent() {
+          callCount += 1;
+          if (callCount === 1) {
+            return {
+              text: JSON.stringify({
+                fromSiteId: 'site_cave_pretee',
+                toSiteId: 'site_prestataire',
+                directionReason: 'Transfert vers entrepôt prestataire',
+                transferDate: '2026-11-18',
+                referenceDoc: 'BL-PREST-09',
+                transportCostHT: 45,
+                notes: 'Navette palette',
+                lines: [
+                  {
+                    matchedCatalogId: 'cat_tissot_dd',
+                    domaine: 'Domaine Tissot',
+                    cuvee: 'DD 2024',
+                    quantity: 12,
+                  },
+                ],
+              }),
+            } as any;
+          }
+          return {
+            text: JSON.stringify({
+              documentKind: 'paiement',
+              direction: 'achat',
+              directionReason: 'Avis de virement bancaire',
+              counterpartyName: 'Domaine Pataille',
+              invoiceNumber: 'VIR-991',
+              referencedDocumentNumber: 'FA-2026-0842',
+              invoiceDate: '2026-11-20',
+              paymentStatusDetected: 'paye',
+              paymentReason: 'Virement exécuté',
+              paymentMethod: 'virement',
+              paidAt: '2026-11-20',
+              matchedUnpaidIds: ['lot:lot_1'],
+              tvaRatePct: 20,
+              totalHT: 399.2,
+              totalTTC: 479.04,
+              lines: [],
+            }),
+          } as any;
+        },
+      },
+    }));
+
+    const trRes = await fetch(`${baseUrl}/api/parse-transfer`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        textContent: 'Bon de sortie BL-PREST-09 : 2 cartons de 6 Tissot DD 2024',
+      }),
+    });
+    assert.equal(trRes.status, 200);
+    const trData = (await trRes.json()) as any;
+    assert.equal(trData.fromSiteId, 'site_cave_pretee');
+    assert.equal(trData.toSiteId, 'site_prestataire');
+    assert.equal(trData.lines[0].quantity, 12);
+
+    const invRes = await fetch(`${baseUrl}/api/parse-invoice`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        textContent: 'Avis de virement exécuté 479,04 EUR pour FA-2026-0842',
+      }),
+    });
+    assert.equal(invRes.status, 200);
+    const invData = (await invRes.json()) as any;
+    assert.equal(invData.documentKind, 'paiement');
+    assert.equal(invData.paymentStatusDetected, 'paye');
+    assert.deepEqual(invData.matchedUnpaidIds, ['lot:lot_1']);
+  });
 });

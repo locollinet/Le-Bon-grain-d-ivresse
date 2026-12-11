@@ -61,6 +61,27 @@ const PAYMENT_STATUS_LABEL: Record<PaymentStatus, string> = {
   rembourse: 'Remboursé / Annulé par avoir',
 };
 
+function matchesAccountingPeriod(
+  isoDate: string,
+  periodType: 'all' | 'year' | 'quarter' | 'month',
+  selectedYear: number,
+  selectedQuarter: number,
+  selectedMonth: number
+): boolean {
+  if (periodType === 'all') return true;
+  if (!isoDate || isoDate.length < 7) return false;
+  const y = parseInt(isoDate.slice(0, 4), 10);
+  const m = parseInt(isoDate.slice(5, 7), 10);
+  if (y !== selectedYear) return false;
+  if (periodType === 'year') return true;
+  if (periodType === 'month') return m === selectedMonth;
+  if (periodType === 'quarter') {
+    const q = Math.floor((m - 1) / 3) + 1;
+    return q === selectedQuarter;
+  }
+  return true;
+}
+
 export const AccountingView: React.FC<AccountingViewProps> = ({
   orders,
   catalog,
@@ -79,6 +100,30 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
   const [busyRef, setBusyRef] = useState<string | null>(null);
   const [confirmCreditNote, setConfirmCreditNote] =
     useState<FiscalDocument | null>(null);
+
+  // Period filter for TVA & Export PCG
+  const currentYear = new Date().getFullYear();
+  const [periodType, setPeriodType] = useState<'all' | 'year' | 'quarter' | 'month'>('all');
+  const [selectedYear, setSelectedYear] = useState<number>(currentYear);
+  const [selectedQuarter, setSelectedQuarter] = useState<number>(
+    Math.floor(new Date().getMonth() / 3) + 1
+  );
+  const [selectedMonth, setSelectedMonth] = useState<number>(
+    new Date().getMonth() + 1
+  );
+
+  const availableYears = useMemo(() => {
+    const s = new Set<number>([currentYear, 2026, 2025]);
+    for (const i of invoices) {
+      const y = parseInt(i.date.slice(0, 4), 10);
+      if (Number.isFinite(y)) s.add(y);
+    }
+    for (const o of orders) {
+      const y = parseInt(o.date.slice(0, 4), 10);
+      if (Number.isFinite(y)) s.add(y);
+    }
+    return Array.from(s).sort((a, b) => b - a);
+  }, [invoices, orders, currentYear]);
 
   const catalogMap = useMemo(
     () => new Map(catalog.map((c) => [c.id, c])),
@@ -128,36 +173,71 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
     [invoices]
   );
 
-  // VAT computation (net of credit notes!)
+  // VAT computation (filtered by period & net of credit notes!)
   const vatSummary = useMemo(() => {
+    const pInvoices = invoices.filter((doc) =>
+      matchesAccountingPeriod(doc.date, periodType, selectedYear, selectedQuarter, selectedMonth)
+    );
+    const pOrders = orders.filter((o) =>
+      matchesAccountingPeriod(o.date, periodType, selectedYear, selectedQuarter, selectedMonth)
+    );
+    const pLots = lots.filter((l) =>
+      matchesAccountingPeriod(l.dateAchat, periodType, selectedYear, selectedQuarter, selectedMonth)
+    );
+    const pExpenses = expenses.filter((e) =>
+      matchesAccountingPeriod(e.date, periodType, selectedYear, selectedQuarter, selectedMonth)
+    );
+
+    const byRate = new Map<number, { collectee: number; deductible: number }>();
+    const addRate = (ratePct: number, col: number, ded: number) => {
+      const key = Number(ratePct.toFixed(1));
+      const cur = byRate.get(key) ?? { collectee: 0, deductible: 0 };
+      cur.collectee += col;
+      cur.deductible += ded;
+      byRate.set(key, cur);
+    };
+
     // 1. TVA collectée : factures émises + avoirs (négatifs) + ventes valides non encore facturées
     let tvaCollecteeFacturee = 0;
     let caFactureHT = 0;
-    for (const doc of invoices) {
+    for (const doc of pInvoices) {
       tvaCollecteeFacturee += doc.totalTVA;
       caFactureHT += doc.totalHT;
+      for (const l of doc.lines) {
+        addRate(l.tvaRatePct, l.totalTVA, 0);
+      }
+      if (doc.shippingTTC) {
+        const ratePct = Math.round(settings.tvaRate * 100);
+        const shipTva = doc.shippingTTC - doc.shippingTTC / (1 + settings.tvaRate);
+        addRate(ratePct, shipTva, 0);
+      }
     }
 
     let tvaCollecteeNonFacturee = 0;
-    for (const o of orders) {
+    for (const o of pOrders) {
       if (o.statut === 'annule' || o.source === 'perso' || o.invoiceId) continue;
-      const tvaRate =
-        o.tvaRatePct !== undefined ? o.tvaRatePct / 100 : settings.tvaRate;
+      const tvaRatePct = o.tvaRatePct ?? Math.round(settings.tvaRate * 100);
+      const tvaRate = tvaRatePct / 100;
       const ttc = o.prixUnitaireTTC * o.qte + (o.shippingFeeClientTTC ?? 0);
-      tvaCollecteeNonFacturee += ttc - ttc / (1 + tvaRate);
+      const tva = ttc - ttc / (1 + tvaRate);
+      tvaCollecteeNonFacturee += tva;
+      addRate(tvaRatePct, tva, 0);
     }
 
     // 2. TVA déductible sur lots fournisseurs + charges d'exploitation
-    const tvaDeductibleLots = lots.reduce((s, l) => {
-      const rate = (l.tvaRatePct ?? 20) / 100;
+    const tvaDeductibleLots = pLots.reduce((s, l) => {
+      const ratePct = l.tvaRatePct ?? 20;
       const ht = l.coutUnitaireHT * l.qteCommandee + (l.shippingHT ?? 0);
-      return s + ht * rate;
+      const tva = ht * (ratePct / 100);
+      addRate(ratePct, 0, tva);
+      return s + tva;
     }, 0);
 
-    const tvaDeductibleCharges = expenses.reduce(
-      (s, e) => s + e.amountHT * (e.tvaRatePct / 100),
-      0
-    );
+    const tvaDeductibleCharges = pExpenses.reduce((s, e) => {
+      const tva = e.amountHT * (e.tvaRatePct / 100);
+      addRate(e.tvaRatePct, 0, tva);
+      return s + tva;
+    }, 0);
 
     const tvaCollecteeTotale = tvaCollecteeFacturee + tvaCollecteeNonFacturee;
     const tvaDeductibleTotale = tvaDeductibleLots + tvaDeductibleCharges;
@@ -172,11 +252,12 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
       tvaDeductibleCharges,
       tvaDeductibleTotale,
       soldeTva,
+      byRate: Array.from(byRate.entries()).sort((a, b) => b[0] - a[0]),
     };
-  }, [invoices, orders, lots, expenses, settings.tvaRate]);
+  }, [invoices, orders, lots, expenses, settings.tvaRate, periodType, selectedYear, selectedQuarter, selectedMonth]);
 
   const buildCompanySnapshot = (): FiscalCompanySnapshot => ({
-    companyName: settings.companyName || "Le Bon Grain d'Ivresse",
+    companyName: settings.companyName || "Le Bon Grain de l'Ivresse",
     companyLegalForm: settings.companyLegalForm,
     companyCapital: settings.companyCapital,
     companyAddress: settings.companyAddress,
@@ -361,8 +442,18 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
     ];
     const rows: string[][] = [];
 
-    // 1. Journal VE (Factures et Avoirs émis)
-    for (const doc of invoices) {
+    const pInvoices = invoices.filter((d) =>
+      matchesAccountingPeriod(d.date, periodType, selectedYear, selectedQuarter, selectedMonth)
+    );
+    const pLots = lots.filter((l) =>
+      matchesAccountingPeriod(l.dateAchat, periodType, selectedYear, selectedQuarter, selectedMonth)
+    );
+    const pExpenses = expenses.filter((e) =>
+      matchesAccountingPeriod(e.date, periodType, selectedYear, selectedQuarter, selectedMonth)
+    );
+
+    // 1. Journal VE (Factures et Avoirs émis) + BQ si payé
+    for (const doc of pInvoices) {
       const clientLabel =
         doc.customerSnapshot.companyName ||
         `${doc.customerSnapshot.prenom} ${doc.customerSnapshot.nom}`.trim();
@@ -376,6 +467,10 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
         rows.push(['VE', doc.date, doc.invoiceNumber, '411000', label, absTTC, '0.00']);
         rows.push(['VE', doc.date, doc.invoiceNumber, '707000', label, '0.00', absHT]);
         rows.push(['VE', doc.date, doc.invoiceNumber, '445710', `TVA collectée ${doc.invoiceNumber}`, '0.00', absTVA]);
+        if (doc.paymentStatus === 'paye' && doc.paidAt) {
+          rows.push(['BQ', doc.paidAt, doc.invoiceNumber, '512000', `Encaissement ${label}`, absTTC, '0.00']);
+          rows.push(['BQ', doc.paidAt, doc.invoiceNumber, '411000', `Règlement ${label}`, '0.00', absTTC]);
+        }
       } else {
         rows.push(['VE', doc.date, doc.invoiceNumber, '707000', label, absHT, '0.00']);
         rows.push(['VE', doc.date, doc.invoiceNumber, '445710', `TVA avoir ${doc.invoiceNumber}`, absTVA, '0.00']);
@@ -383,8 +478,8 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
       }
     }
 
-    // 2. Journal AC (Lots fournisseurs)
-    for (const lot of lots) {
+    // 2. Journal AC (Lots fournisseurs) + BQ si réglé
+    for (const lot of pLots) {
       const cat = catalogMap.get(lot.catalogId);
       const ht = lot.coutUnitaireHT * lot.qteCommandee + (lot.shippingHT ?? 0);
       const tva = ht * ((lot.tvaRatePct ?? 20) / 100);
@@ -393,9 +488,13 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
       rows.push(['AC', lot.dateAchat, lot.referenceFacture, '607000', label, ht.toFixed(2), '0.00']);
       rows.push(['AC', lot.dateAchat, lot.referenceFacture, '445660', `TVA déd. ${lot.referenceFacture}`, tva.toFixed(2), '0.00']);
       rows.push(['AC', lot.dateAchat, lot.referenceFacture, '401000', label, '0.00', ttc.toFixed(2)]);
+      if (lot.paymentStatus === 'paye' && lot.paidAt) {
+        rows.push(['BQ', lot.paidAt, lot.referenceFacture, '401000', `Règlement ${label}`, ttc.toFixed(2), '0.00']);
+        rows.push(['BQ', lot.paidAt, lot.referenceFacture, '512000', `Décaissement ${label}`, '0.00', ttc.toFixed(2)]);
+      }
     }
 
-    // 3. Journal OD / AC (Charges d'exploitation)
+    // 3. Journal AC (Charges d'exploitation) + BQ si réglée
     const expAccountMap: Record<string, string> = {
       stockage: '613200',
       transport: '624100',
@@ -404,15 +503,20 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
       degustation: '625700',
       autre: '628000',
     };
-    for (const exp of expenses) {
+    for (const exp of pExpenses) {
       const tva = exp.amountHT * (exp.tvaRatePct / 100);
       const ttc = exp.amountHT + tva;
       const acct = expAccountMap[exp.category] ?? '628000';
-      rows.push(['AC', exp.date, exp.id, acct, exp.label, exp.amountHT.toFixed(2), '0.00']);
+      const piece = exp.invoiceNumber || exp.id;
+      rows.push(['AC', exp.date, piece, acct, exp.label, exp.amountHT.toFixed(2), '0.00']);
       if (tva > 0) {
-        rows.push(['AC', exp.date, exp.id, '445660', `TVA ${exp.label}`, tva.toFixed(2), '0.00']);
+        rows.push(['AC', exp.date, piece, '445660', `TVA ${exp.label}`, tva.toFixed(2), '0.00']);
       }
-      rows.push(['AC', exp.date, exp.id, '401000', exp.supplier || exp.label, '0.00', ttc.toFixed(2)]);
+      rows.push(['AC', exp.date, piece, '401000', exp.supplier || exp.label, '0.00', ttc.toFixed(2)]);
+      if (exp.paymentStatus === 'paye' && exp.paidAt) {
+        rows.push(['BQ', exp.paidAt, piece, '401000', `Règlement ${exp.label}`, ttc.toFixed(2), '0.00']);
+        rows.push(['BQ', exp.paidAt, piece, '512000', `Décaissement ${exp.label}`, '0.00', ttc.toFixed(2)]);
+      }
     }
 
     const csv =
@@ -463,6 +567,90 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
           </span>
         </div>
       )}
+
+      {/* Period Filter for Synthèse TVA & Export PCG */}
+      <div className="bg-white border border-[#E5E4DF] rounded-xl p-3.5 flex flex-wrap items-center gap-3 text-xs no-print">
+        <span className="font-medium text-[#6B6A65]">
+          Période TVA &amp; Export PCG :
+        </span>
+        <div className="inline-flex rounded-lg border border-[#E5E4DF] p-0.5 bg-[#F6F6F4]">
+          {(
+            [
+              ['all', 'Tout'],
+              ['year', 'Année'],
+              ['quarter', 'Trimestre'],
+              ['month', 'Mois'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setPeriodType(id)}
+              className={`px-3 py-1 rounded-md font-medium cursor-pointer ${
+                periodType === id
+                  ? 'bg-white text-[#721C24] shadow-xs'
+                  : 'text-[#6B6A65]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {periodType !== 'all' && (
+          <select
+            value={selectedYear}
+            onChange={(e) => setSelectedYear(Number(e.target.value))}
+            className="px-2.5 py-1.5 border border-[#E5E4DF] rounded-lg bg-white font-mono"
+          >
+            {availableYears.map((y) => (
+              <option key={y} value={y}>
+                {y}
+              </option>
+            ))}
+          </select>
+        )}
+
+        {periodType === 'quarter' && (
+          <select
+            value={selectedQuarter}
+            onChange={(e) => setSelectedQuarter(Number(e.target.value))}
+            className="px-2.5 py-1.5 border border-[#E5E4DF] rounded-lg bg-white"
+          >
+            <option value={1}>T1 (Jan–Mar)</option>
+            <option value={2}>T2 (Avr–Juin)</option>
+            <option value={3}>T3 (Juil–Sep)</option>
+            <option value={4}>T4 (Oct–Déc)</option>
+          </select>
+        )}
+
+        {periodType === 'month' && (
+          <select
+            value={selectedMonth}
+            onChange={(e) => setSelectedMonth(Number(e.target.value))}
+            className="px-2.5 py-1.5 border border-[#E5E4DF] rounded-lg bg-white"
+          >
+            {[
+              'Janvier',
+              'Février',
+              'Mars',
+              'Avril',
+              'Mai',
+              'Juin',
+              'Juillet',
+              'Août',
+              'Septembre',
+              'Octobre',
+              'Novembre',
+              'Décembre',
+            ].map((m, idx) => (
+              <option key={m} value={idx + 1}>
+                {m}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
 
       {/* Sub-tabs */}
       <div className="bg-white border border-[#E5E4DF] rounded-xl overflow-hidden no-print">
@@ -718,6 +906,39 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
                 </div>
               </div>
             </div>
+
+            {vatSummary.byRate.length > 0 && (
+              <div className="border border-[#E5E4DF] rounded-xl overflow-hidden">
+                <table className="w-full text-xs">
+                  <thead className="bg-[#F6F6F4] text-[#6B6A65] uppercase">
+                    <tr>
+                      <th className="text-left py-2 px-4">Taux de TVA</th>
+                      <th className="text-right py-2 px-4">TVA Collectée</th>
+                      <th className="text-right py-2 px-4">TVA Déductible</th>
+                      <th className="text-right py-2 px-4">Solde</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E5E4DF]">
+                    {vatSummary.byRate.map(([ratePct, vals]) => (
+                      <tr key={ratePct}>
+                        <td className="py-2 px-4 font-mono font-medium">
+                          {ratePct} %
+                        </td>
+                        <td className="py-2 px-4 text-right font-mono">
+                          {formatEUR(vals.collectee)}
+                        </td>
+                        <td className="py-2 px-4 text-right font-mono text-[#15803D]">
+                          {formatEUR(vals.deductible)}
+                        </td>
+                        <td className="py-2 px-4 text-right font-mono font-semibold">
+                          {formatEUR(vals.collectee - vals.deductible, true)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -904,9 +1125,16 @@ export const AccountingView: React.FC<AccountingViewProps> = ({
                   </div>
                   {previewDoc.customerSnapshot.billingAddress && (
                     <div className="text-xs text-[#6B6A65] mt-0.5">
-                      {previewDoc.customerSnapshot.billingAddress}
+                      Facturation : {previewDoc.customerSnapshot.billingAddress}
                     </div>
                   )}
+                  {previewDoc.customerSnapshot.shippingAddress &&
+                    previewDoc.customerSnapshot.shippingAddress !==
+                      previewDoc.customerSnapshot.billingAddress && (
+                      <div className="text-xs text-[#18181B] mt-0.5">
+                        Livraison : {previewDoc.customerSnapshot.shippingAddress}
+                      </div>
+                    )}
                   {(previewDoc.customerSnapshot.siret ||
                     previewDoc.customerSnapshot.vatNumber) && (
                     <div className="text-xs font-mono text-[#6B6A65] mt-1">

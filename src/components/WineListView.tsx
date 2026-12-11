@@ -67,7 +67,7 @@ export const WineListView: React.FC<WineListViewProps> = ({
   const copyWhatsAppOffer = () => {
     const unitLabel = priceMode === 'ht' ? 'HT' : 'TTC';
     const lines: string[] = [
-      `🍷 ${settings.showcaseTitle || "Le Bon Grain d'Ivresse — Sélection"}`,
+      `🍷 ${settings.showcaseTitle || "Le Bon Grain de l'Ivresse — Sélection"}`,
       settings.showcaseSubtitle ? settings.showcaseSubtitle : '',
       '',
     ];
@@ -90,7 +90,7 @@ export const WineListView: React.FC<WineListViewProps> = ({
     }
 
     const contactParts = [
-      settings.companyName || "Le Bon Grain d'Ivresse",
+      settings.companyName || "Le Bon Grain de l'Ivresse",
       settings.companyPhone,
       settings.companyEmail,
       settings.companyWebsite,
@@ -218,7 +218,7 @@ export const WineListView: React.FC<WineListViewProps> = ({
             <Wine className="w-5 h-5" />
           </div>
           <h2 className="font-serif text-3xl sm:text-4xl font-semibold text-[#18181B]">
-            {settings.showcaseTitle || "Le Bon Grain d'Ivresse"}
+            {settings.showcaseTitle || "Le Bon Grain de l'Ivresse"}
           </h2>
           {settings.showcaseSubtitle && (
             <p className="text-sm text-[#6B6A65] max-w-xl mx-auto">
@@ -319,7 +319,7 @@ export const WineListView: React.FC<WineListViewProps> = ({
         <footer className="pt-6 border-t border-[#E5E4DF] text-center text-xs text-[#6B6A65] space-y-1">
           <div className="font-medium text-[#18181B]">
             {[
-              settings.companyName || "Le Bon Grain d'Ivresse",
+              settings.companyName || "Le Bon Grain de l'Ivresse",
               settings.companyPhone,
               settings.companyEmail,
               settings.companyWebsite,
