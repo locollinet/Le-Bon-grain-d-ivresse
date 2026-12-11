@@ -350,8 +350,10 @@ function looksOutOfScopeReply(text: string): boolean {
   const lower = text.toLowerCase();
   return (
     lower.includes('hors du domaine') ||
-    lower.includes('ne peux pas répondre') ||
-    lower.includes('négoce en vin') && lower.includes('uniquement')
+    lower.includes('hors de mon domaine') ||
+    /ne peux (?:malheureusement |donc |pas )?pas répondre/.test(lower) ||
+    (lower.includes('négoce en vin') &&
+      (lower.includes('uniquement') || lower.includes('dédié')))
   );
 }
 

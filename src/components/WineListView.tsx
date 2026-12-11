@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { Printer, Copy, Check, Search, Wine } from 'lucide-react';
+import { Printer, Download, Copy, Check, Search, Wine } from 'lucide-react';
 import { AppSettings, StockSummaryRow } from '../types/wine';
 import { formatEUR, normalizeSearchText } from '../utils/wineMath';
+import { downloadWineListPdf } from '../utils/pdfDocuments';
+import { printDocumentWithTitle } from '../utils/printDocument';
 
 interface WineListViewProps {
   stockRows: StockSummaryRow[];
@@ -156,11 +158,24 @@ export const WineListView: React.FC<WineListViewProps> = ({
               {copied ? 'Copié' : 'Copier WhatsApp'}
             </button>
             <button
-              onClick={() => window.print()}
-              className="px-3.5 py-1.5 rounded-lg bg-[#721C24] hover:bg-[#5E161D] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+              onClick={() =>
+                printDocumentWithTitle(
+                  `Carte des vins (${priceMode.toUpperCase()})`
+                )
+              }
+              className="px-3 py-1.5 rounded-lg border border-[#E5E4DF] bg-white hover:bg-[#FAF9F6] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
-              Imprimer / PDF
+              Imprimer
+            </button>
+            <button
+              onClick={() =>
+                downloadWineListPdf(groupedByRegion, settings, priceMode)
+              }
+              className="px-3.5 py-1.5 rounded-lg bg-[#721C24] hover:bg-[#5E161D] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Télécharger PDF
             </button>
           </div>
         </div>

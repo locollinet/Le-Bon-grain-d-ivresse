@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Search,
   Printer,
+  Download,
   Copy,
   Check,
   UserPlus,
@@ -28,6 +29,8 @@ import {
   maskEmail,
   normalizeSearchText,
 } from '../utils/wineMath';
+import { downloadCustomerSlipPdf } from '../utils/pdfDocuments';
+import { printDocumentWithTitle } from '../utils/printDocument';
 
 interface ClientsViewProps {
   customers: CustomerSummary[];
@@ -361,11 +364,30 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
                     {copiedWhatsApp ? 'Copié' : 'Message WhatsApp'}
                   </button>
                   <button
-                    onClick={() => window.print()}
-                    className="px-3 py-1.5 rounded-lg bg-[#721C24] text-white text-xs font-medium flex items-center gap-1 cursor-pointer"
+                    onClick={() =>
+                      printDocumentWithTitle(
+                        `Recap_${
+                          activeClient.companyName ||
+                          maskClientName(
+                            activeClient.prenom,
+                            activeClient.nom,
+                            settings.anonymizeClients
+                          )
+                        }`
+                      )
+                    }
+                    className="px-3 py-1.5 rounded-lg border border-[#E5E4DF] hover:bg-[#F6F6F4] text-xs font-medium flex items-center gap-1 cursor-pointer"
+                    title="Impression navigateur (hors aperçu intégré)"
                   >
                     <Printer className="w-3.5 h-3.5" />
-                    Imprimer bon
+                    Imprimer
+                  </button>
+                  <button
+                    onClick={() => downloadCustomerSlipPdf(activeClient, settings)}
+                    className="px-3 py-1.5 rounded-lg bg-[#721C24] hover:bg-[#5B161D] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Télécharger PDF
                   </button>
                 </div>
               </div>

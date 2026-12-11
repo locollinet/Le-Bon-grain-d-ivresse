@@ -5,6 +5,7 @@ import {
   Search,
   FileText,
   Printer,
+  Download,
   Copy,
   Check,
   Mail,
@@ -34,6 +35,8 @@ import {
   getDefaultStorageSiteId,
   normalizeSearchText,
 } from '../utils/wineMath';
+import { printDocumentWithTitle } from '../utils/printDocument';
+import { downloadPurchaseOrderPdf } from '../utils/pdfDocuments';
 
 interface DomainsViewProps {
   domains: DomainSupplier[];
@@ -1280,8 +1283,8 @@ export const DomainsView: React.FC<DomainsViewProps> = ({
 
       {/* Printable Purchase Order Document */}
       {previewPO && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-xl w-full max-w-3xl overflow-hidden shadow-xl">
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-start justify-center p-4 sm:py-8 overflow-y-auto print-modal-backdrop">
+          <div className="bg-white rounded-xl w-full max-w-3xl overflow-hidden shadow-xl my-auto print-document">
             <div className="p-4 border-b border-[#E5E4DF] flex items-center justify-between bg-[#FAF9F6] no-print">
               <span className="font-mono text-sm font-semibold">
                 Bon de commande {previewPO.poNumber}
@@ -1295,11 +1298,30 @@ export const DomainsView: React.FC<DomainsViewProps> = ({
                   Copier pour email
                 </button>
                 <button
-                  onClick={() => window.print()}
-                  className="px-3 py-1.5 rounded-lg bg-[#721C24] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                  onClick={() =>
+                    printDocumentWithTitle(
+                      `${previewPO.poNumber} - ${previewPO.domaineName}`
+                    )
+                  }
+                  className="px-3 py-1.5 rounded-lg border border-[#E5E4DF] bg-white hover:bg-[#F6F6F4] text-[#18181B] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  Imprimer / PDF
+                  Imprimer
+                </button>
+                <button
+                  onClick={() => {
+                    const domAddr =
+                      domains.find(
+                        (d) =>
+                          d.id === previewPO.domaineId ||
+                          d.nom === previewPO.domaineName
+                      )?.address ?? activeDomain?.profile.address;
+                    downloadPurchaseOrderPdf(previewPO, settings, domAddr);
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#721C24] hover:bg-[#5E161D] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Télécharger PDF
                 </button>
                 <button
                   onClick={() => setPreviewPO(null)}
@@ -1310,7 +1332,7 @@ export const DomainsView: React.FC<DomainsViewProps> = ({
               </div>
             </div>
 
-            <div className="p-8 space-y-6 text-[#18181B]">
+            <div className="p-8 space-y-6 text-[#18181B] print-document-body">
               <div className="flex justify-between items-start border-b border-[#E5E4DF] pb-5">
                 <div>
                   <h2 className="font-serif text-2xl font-semibold text-[#721C24]">

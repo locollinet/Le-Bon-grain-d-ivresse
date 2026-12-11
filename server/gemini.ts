@@ -150,7 +150,7 @@ export async function parseInvoiceWithGemini(body: ParseInvoiceRequest): Promise
   const model = process.env.GEMINI_INVOICE_MODEL?.trim() || 'gemini-4-hydrogen';
 
   const catalogListText = (body.catalogHints ?? [])
-    .slice(0, 120)
+    .slice(0, 500)
     .map(
       (c) =>
         `- ID="${c.id}" | Domaine="${c.domaine}" | Cuvée="${c.cuvee}" | EXW=${c.tarifAchatHT} | VenteTTC=${c.prixLbgTTC}`

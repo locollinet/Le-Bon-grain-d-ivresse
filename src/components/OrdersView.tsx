@@ -33,6 +33,8 @@ import {
   maskEmail,
   normalizeSearchText,
 } from '../utils/wineMath';
+import { printDocumentWithTitle } from '../utils/printDocument';
+import { downloadDeliverySlipPdf } from '../utils/pdfDocuments';
 
 interface OrdersViewProps {
   orders: OrderLine[];
@@ -797,19 +799,33 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
 
       {/* Printable Delivery Slip (Bon de livraison — strictly no prices or margins) */}
       {deliverySlipRef && deliverySlipOrders.length > 0 && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-xl w-full max-w-2xl overflow-hidden shadow-xl">
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-start justify-center p-4 sm:py-8 overflow-y-auto print-modal-backdrop">
+          <div className="bg-white rounded-xl w-full max-w-2xl overflow-hidden shadow-xl my-auto print-document">
             <div className="p-4 border-b border-[#E5E4DF] flex items-center justify-between bg-[#FAF9F6] no-print">
               <span className="font-mono text-sm font-semibold">
                 Bon de livraison · Commande {deliverySlipRef}
               </span>
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => window.print()}
-                  className="px-3 py-1.5 rounded-lg bg-[#721C24] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                  onClick={() => printDocumentWithTitle(`BL-${deliverySlipRef}`)}
+                  className="px-3 py-1.5 rounded-lg border border-[#E5E4DF] bg-white hover:bg-[#F6F6F4] text-[#18181B] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  Imprimer le BL
+                  Imprimer
+                </button>
+                <button
+                  onClick={() =>
+                    downloadDeliverySlipPdf(
+                      deliverySlipRef,
+                      deliverySlipOrders,
+                      catalogMap,
+                      settings
+                    )
+                  }
+                  className="px-3.5 py-1.5 rounded-lg bg-[#721C24] hover:bg-[#5E161D] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Télécharger PDF
                 </button>
                 <button
                   onClick={() => setDeliverySlipRef(null)}
@@ -820,7 +836,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
               </div>
             </div>
 
-            <div className="p-8 space-y-6 text-[#18181B]">
+            <div className="p-8 space-y-6 text-[#18181B] print-document-body">
               <div className="flex justify-between items-start border-b border-[#E5E4DF] pb-4">
                 <div>
                   <h2 className="font-serif text-2xl font-semibold text-[#721C24]">

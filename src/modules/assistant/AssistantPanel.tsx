@@ -79,35 +79,69 @@ const TAB_NAMES: Record<ActiveTab, string> = {
   settings: 'Paramètres',
 };
 
+function unescapeInlineMd(value: string): string {
+  return value.replace(/\\([*_`\\])/g, '$1');
+}
+
 function renderInlineMarkdown(line: string): React.ReactNode {
-  const parts = line.split(/(\*\*[^*]+\*\*|_[^_]+_|`[^`]+`)/g);
-  return parts.map((part, idx) => {
+  const tokenRe =
+    /(\*\*(?:\\.|[^*])+\*\*|`[^`]+`|(?<!\\)\*(?!\s)(?:\\.|[^*])+(?<!\s)\*|(?<!\\)_(?!\s)(?:\\.|[^_])+(?<!\s)_)/g;
+  const nodes: React.ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let keyIdx = 0;
+
+  while ((match = tokenRe.exec(line)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(
+        <React.Fragment key={keyIdx++}>
+          {unescapeInlineMd(line.slice(lastIndex, match.index))}
+        </React.Fragment>
+      );
+    }
+    const part = match[0];
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-      return (
-        <strong key={idx} className="font-semibold text-[#141413]">
-          {part.slice(2, -2)}
+      nodes.push(
+        <strong key={keyIdx++} className="font-semibold text-[#141413]">
+          {unescapeInlineMd(part.slice(2, -2))}
         </strong>
       );
-    }
-    if (part.startsWith('_') && part.endsWith('_') && part.length > 2) {
-      return (
-        <em key={idx} className="italic text-[#4A4945]">
-          {part.slice(1, -1)}
+    } else if (
+      ((part.startsWith('*') && part.endsWith('*')) ||
+        (part.startsWith('_') && part.endsWith('_'))) &&
+      part.length > 2
+    ) {
+      nodes.push(
+        <em key={keyIdx++} className="italic text-[#4A4945]">
+          {unescapeInlineMd(part.slice(1, -1))}
         </em>
       );
-    }
-    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
-      return (
+    } else if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      nodes.push(
         <code
-          key={idx}
+          key={keyIdx++}
           className="px-1 py-0.5 rounded bg-[#F3F1EC] text-[#721C24] font-mono text-[11px]"
         >
           {part.slice(1, -1)}
         </code>
       );
+    } else {
+      nodes.push(
+        <React.Fragment key={keyIdx++}>{unescapeInlineMd(part)}</React.Fragment>
+      );
     }
-    return <React.Fragment key={idx}>{part}</React.Fragment>;
-  });
+    lastIndex = match.index + part.length;
+  }
+
+  if (lastIndex < line.length) {
+    nodes.push(
+      <React.Fragment key={keyIdx++}>
+        {unescapeInlineMd(line.slice(lastIndex))}
+      </React.Fragment>
+    );
+  }
+
+  return nodes;
 }
 
 function parseMarkdownTableRow(line: string): string[] {
@@ -339,7 +373,9 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
       handleReset();
     }
     if (onDeleteThread) {
-      void onDeleteThread(threadId);
+      void onDeleteThread(threadId).catch((err) => {
+        console.error('[assistant] Failed to delete thread:', err);
+      });
     }
   };
 
@@ -372,6 +408,8 @@ export const AssistantPanel: React.FC<AssistantPanelProps> = ({
       messageCount: nextMessages.length,
       createdAt,
       updatedAt: now,
+    }).catch((err) => {
+      console.error('[assistant] Failed to persist thread:', err);
     });
   };
 
